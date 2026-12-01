@@ -7,4 +7,4 @@
 openai
 pyyaml
 rdflib
-semantic-benchmark~=0.4.2
+semantic-benchmark~=0.6.1

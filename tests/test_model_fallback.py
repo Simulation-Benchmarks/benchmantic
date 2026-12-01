@@ -11,6 +11,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import httpx
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -67,10 +69,9 @@ def test_claude_is_a_provider(monkeypatch):
     assert sent["model"] == "claude-sonnet-5-5" and sent["max_tokens"] == 8192
 
 
-class _Response:
-    status_code = 404
-    headers = {}
-    request = None
+def _Response():
+    """A 404 as the API would send it: openai >= 3.61 reads its request and history."""
+    return httpx.Response(404, request=httpx.Request("POST", "https://api.anthropic.com/v1/chat/completions"))
 
 
 def test_the_llm_is_chosen_by_name_or_by_the_key_that_is_set(monkeypatch):
