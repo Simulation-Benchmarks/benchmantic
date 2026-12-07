@@ -193,6 +193,39 @@ def run(cmd: list[str], cwd: Path | None = None, check: bool = True,
     return proc
 
 
+def profile_values(settings: dict, authors: list[dict], *, name: str, software: str, version: str,
+                   title: str, summary: str) -> dict[str, str]:
+    """The @@PROFILE_*@@ values of provenance/profiles/: the main and reporter RO-Crate
+    profiles semantic-benchmark reads. Each value is JSON, which is also YAML."""
+    q = json.dumps
+    missing = [key for key in ("software_version", "software_url") if not str(settings.get(key) or "").strip()]
+    if missing:
+        sys.exit(f"Error: `repository: {missing[0]}:` is missing in the run config: the RO-Crate of every "
+                 "run records the software's version and URL (e.g. software_version: 3.9, "
+                 "software_url: https://dumux.org).")
+    person = lambda a: {"name": f"{a['given']} {a['family']}".strip(), "orcid": a["orcid"]}
+    with_orcid = [a for a in authors if a["orcid"]]
+    for a in authors:
+        if not a["orcid"]:
+            print(f"Note: {a['given']} {a['family']} has no ORCID, so is left out of the RO-Crate's "
+                  "authors (CITATION.cff and codemeta.json still name them).")
+    creator = parse_author(settings["creator"]) if settings.get("creator") else authors[0]
+    if not creator["orcid"]:
+        sys.exit("Error: `repository: creator:` needs an ORCID ('Given Family; 0000-0000-0000-0000').")
+    org = settings.get("organization") or {}
+    organization = {"name": org.get("name") or authors[0]["affiliation"], "ror": org.get("ror"), "url": org.get("url")}
+    return dict(
+        PROFILE_SOFTWARE_NAME=q(software), PROFILE_SOFTWARE_VERSION=q(str(settings["software_version"])),
+        PROFILE_SOFTWARE_URL=q(str(settings["software_url"])),
+        PROFILE_CRATE_NAME=q(f"{name} provenance ({software})"),
+        PROFILE_CRATE_DESCRIPTION=q(f"Provenance run of the {name} benchmark using {software}, Version {version}"),
+        PROFILE_AUTHORS=q([person(a) for a in with_orcid]), PROFILE_CREATOR=q(person(creator)),
+        PROFILE_RUN_NAME=q(title), PROFILE_RUN_DESCRIPTION=q(summary),
+        PROFILE_AGENT_NAME=q(person(authors[0])["name"]), PROFILE_AGENT_ORCID=q(authors[0]["orcid"]),
+        PROFILE_ORGANIZATION="".join(f"report-rocrate-organization-{key}: {q(str(value))}\n"
+                                     for key, value in organization.items() if value))
+
+
 def build(outputs: Path, out: Path, settings: dict, org: str, config_dir: Path) -> None:
     """Write the repository into `out`."""
     found = sorted(outputs.glob("*_benchmark.jsonld"))
@@ -211,7 +244,9 @@ def build(outputs: Path, out: Path, settings: dict, org: str, config_dir: Path) 
     if not authors or not authors[0]["orcid"]:
         sys.exit("Error: `repository: authors:` needs a first author with an ORCID "
                  "('Given Family; 0000-0000-0000-0000; affiliation'): the RO-Crate of every run names them.")
-    agent = authors[0]
+    profiles = profile_values(settings, authors, name=name, software=desc["software"], version=desc["version"],
+                              title=settings.get("title") or f"{desc['label'].title()} Benchmark",
+                              summary=" ".join(summary.split()))
     values = dict(
         TITLE=settings.get("title") or f"{desc['label'].title()} Benchmark", SUMMARY=summary,
         SUMMARY_ONE_LINE=summary.replace('"', "'"), DESCRIPTION=desc["description"] or summary,
@@ -222,8 +257,7 @@ def build(outputs: Path, out: Path, settings: dict, org: str, config_dir: Path) 
         BENCHMARK_VERSION=desc["version"], ENV_NAME=f"{name}-model-validation",
         LOCAL_IMAGE=f"local/{name}-{software_dir}:ci", N_CONFIGURATIONS=len(desc["configurations"]),
         UNIT_SYMBOLS=json.dumps({re.split(r"[:/#]", u)[-1]: s for u, s in DEFAULT_UNIT_SYMBOLS.items()}),
-        AGENT_NAME=f"{agent['given']} {agent['family']}", AGENT_ORCID=agent["orcid"],
-        **rohub_settings(desc, settings),
+        **profiles, **rohub_settings(desc, settings),
         EXTRA_LICENSES="", **tables(desc))
 
     if out.exists():

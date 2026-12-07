@@ -46,7 +46,14 @@ container: registry.example.org/my-benchmark:1.0   # the container image it runs
 #   summary: A benchmark for ...
 #   documentation: documentation.md
 #   container: container               # the Dockerfile's folder; its CI builds the container
-#   authors: ["Given Family; 0000-0000-0000-0000; University"]
+#   authors: ["Given Family; 0000-0000-0000-0000; University"]  # the first runs the CI (RO-Crate agent)
+#   software_version: "3.9"            # the RO-Crate of every run records the software's version
+#   software_url: https://dumux.org    # ... and its URL (e.g. its zbMATH swMATH page)
+#   creator: "Given Family; 0000-0000-0000-0000"  # the RO-Crate's creator (default: the first author)
+#   organization:                      # the agent's organization in each run's RO-Crate
+#     name: University of Stuttgart    # (default: the first author's affiliation)
+#     ror: https://ror.org/04vnq7t77
+#     url: https://www.uni-stuttgart.de/en/
 #   rohub_dev_identifier: ""           # an existing research object on the development RoHub (default: --rohub finds or creates it)
 #   rohub_prod_identifier: ""          # the same on production
 #   rohub_research_area: Fluid dynamics # for a research object --rohub creates (default: the LLM chooses from RoHub's list)

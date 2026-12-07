@@ -42,14 +42,14 @@ python run_benchmark.py --benchmark-file ../@@BENCHMARK_FILE@@ --result-path ./r
 ```
 
 `run_benchmark.py` runs the Snakemake workflow for every configuration in the
-container and packs the runs into an aggregate RO-Crate. The
+container and packs the runs into a main RO-Crate. The
 [@@SOFTWARE_NAME@@ CI](.github/workflows/run-benchmark-@@SOFTWARE_DIR@@.yml) does
 the same on every push and checks that every configuration wrote every metric.
 
 ## RoHub
 
 The [RoHub Integration CI](.github/workflows/rohub-integration.yml) runs the
-benchmark and uploads each run's aggregate RO-Crate to [RoHub](https://rohub.org),
+benchmark and uploads each run's main RO-Crate to [RoHub](https://rohub.org),
 annotated as investigating the benchmark's research object: every Friday to the
 development RoHub, and on demand (Actions -> RoHub Integration CI -> Run workflow)
 to production if *Upload to production RoHub* is ticked, else development. For

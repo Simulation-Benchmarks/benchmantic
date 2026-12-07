@@ -201,7 +201,16 @@ repository:
   documentation: documentation.md      # becomes docs/benchmark-documentation.md
   container: container                 # the Dockerfile's folder (or a GitHub/GitLab link)
   authors: ["Given Family; ORCID; affiliation"]
+  software_version: "3.9"              # recorded in the RO-Crate of every run
+  software_url: https://dumux.org
+  # creator: "Given Family; ORCID"     # default: the first author
+  # organization: {name: ..., ror: ..., url: ...}  # default name: the first author's affiliation
 ```
+
+The RO-Crate metadata of each run -- software, license, authors, who ran it --
+goes into `provenance/profiles/main-rocrate-<software>.yml` and
+`provenance/profiles/reporter-rocrate.yml`, which `run_benchmark.py` passes to
+semantic-benchmark; edit them there when something changes.
 
 ```bash
 python3 create_benchmark_repo.py --config my-benchmark.yaml --org Sarbani-Roy --github --rohub --watch

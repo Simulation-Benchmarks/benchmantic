@@ -27,16 +27,10 @@ on:
         default: ''
 
 env:
-  ROCRATE_AGENT_NAME: @@AGENT_NAME@@
-  ROCRATE_AGENT_ORCID: @@AGENT_ORCID@@
   BENCHMARK_NAME: @@REPO_NAME@@
-  BENCHMARK_VERSION: @@BENCHMARK_VERSION@@
   EXAMPLE_BENCHMARK_FILE: ${{ inputs.benchmark_file || '@@BENCHMARK_FILE@@' }}
   BRANCH_NAME: ${{ inputs.checkout_ref || github.head_ref || github.ref_name }}
   SOFTWARE_NAME: @@SOFTWARE_DIR@@
-  ROCRATE_LICENSE: https://opensource.org/licenses/MIT
-  ROCRATE_NAME: @@REPO_NAME@@ provenance (@@SOFTWARE_NAME@@)
-  ROCRATE_DESCRIPTION_BASE: Provenance run of the @@REPO_NAME@@ benchmark using @@SOFTWARE_NAME@@
 
 jobs:
   run-examples:
@@ -99,19 +93,15 @@ jobs:
       - name: Run ${{ env.BENCHMARK_NAME }} using ${{ env.SOFTWARE_NAME }}
         shell: bash -l {0}
         run: |
-          ROCRATE_DESCRIPTION="${ROCRATE_DESCRIPTION_BASE}, Version ${BENCHMARK_VERSION}, Branch ${BRANCH_NAME}"
-
           cd "$GITHUB_WORKSPACE/${SOFTWARE_NAME}/"
           python run_benchmark.py \
             --benchmark-file "${GITHUB_WORKSPACE}/${EXAMPLE_BENCHMARK_FILE}" \
             --rocrate-name "${SOFTWARE_NAME}_rocrate.zip" \
             --result-path "${GITHUB_WORKSPACE}/${SOFTWARE_NAME}/results" \
-            --crate-license "${ROCRATE_LICENSE}" \
-            --crate-name "${ROCRATE_NAME}" \
-            --crate-description "${ROCRATE_DESCRIPTION}" \
-            --workflow-path "${GITHUB_WORKSPACE}/.github/workflows/run-benchmark-${SOFTWARE_NAME}.yml" \
-            --agent-name "${ROCRATE_AGENT_NAME}" \
-            --agent-orcid "${ROCRATE_AGENT_ORCID}"
+            --main-rocrate-profile "${GITHUB_WORKSPACE}/provenance/profiles/main-rocrate-${SOFTWARE_NAME}.yml" \
+            --reporter-rocrate-profile "${GITHUB_WORKSPACE}/provenance/profiles/reporter-rocrate.yml" \
+            --crate-description-suffix ", Branch ${BRANCH_NAME}" \
+            --workflow-path "${GITHUB_WORKSPACE}/.github/workflows/run-benchmark-${SOFTWARE_NAME}.yml"
 
       - name: Check metrics of every configuration
         shell: bash -l {0}
@@ -131,8 +121,8 @@ jobs:
             ${{ env.SOFTWARE_NAME }}/results/
             !${{ env.SOFTWARE_NAME }}/results/${{ env.SOFTWARE_NAME }}_rocrate.zip
 
-      - name: Archive ${{ env.SOFTWARE_NAME }} aggregate RO-Crate artifact
+      - name: Archive ${{ env.SOFTWARE_NAME }} main RO-Crate artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.SOFTWARE_NAME }}-aggregate-rocrate
+          name: ${{ env.SOFTWARE_NAME }}-main-rocrate
           path: ${{ github.workspace }}/${{ env.SOFTWARE_NAME }}/results/${{ env.SOFTWARE_NAME }}_rocrate.zip

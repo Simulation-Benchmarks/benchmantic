@@ -10,4 +10,4 @@ dependencies:
   - python=3.12
   - pip
   - pip:
-      - semantic-benchmark~=0.4.4
+      - semantic-benchmark~=0.6.1

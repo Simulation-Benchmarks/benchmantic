@@ -1,6 +1,6 @@
 name: RoHub Integration CI
 
-# Runs the benchmark and uploads its aggregate RO-Crate to RoHub: every Friday to
+# Runs the benchmark and uploads its main RO-Crate to RoHub: every Friday to
 # the development RoHub, and on demand to the one the tick box chooses.
 # Needs, for that RoHub, the identifier of the benchmark's research object -- the
 # repository variable ROHUB_DEV_BENCHMARK_IDENTIFIER or ROHUB_PROD_BENCHMARK_IDENTIFIER
