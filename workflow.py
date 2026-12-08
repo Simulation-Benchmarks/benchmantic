@@ -17,6 +17,12 @@ Takes every option of describe_benchmark.py, plus:
     --skip-show / --skip-check      leave out show_description / verify_description
     --show-output PATH              where show_description saves its tables
     --semantic-benchmark-src PATH   a semantic-benchmark clone to verify against
+    --platform                      also add what the model validation platform shows
+                                    to <name>_dataset.jsonld (platform_metadata.py)
+    --no-platform-ai                with --platform: do not let the LLM propose the fields
+    --platform-previous PATH        a dataset file whose filled-in platform fields to
+                                    keep, e.g. the benchmark repository's copy (default:
+                                    the one in outputs/<software-name>/ before this run)
 """
 
 from __future__ import annotations
@@ -32,6 +38,7 @@ import config  # noqa: E402
 import describe_benchmark  # noqa: E402
 import verify_description  # noqa: E402
 import show_description  # noqa: E402
+import platform_metadata  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -48,6 +55,9 @@ def main(argv: list[str] | None = None) -> None:
     extra_ap.add_argument("--show-output", type=Path, default=None)
     extra_ap.add_argument("--skip-show", action="store_true")
     extra_ap.add_argument("--skip-check", action="store_true")
+    extra_ap.add_argument("--platform", action="store_true")
+    extra_ap.add_argument("--platform-previous", type=Path, default=None)
+    extra_ap.add_argument("--no-platform-ai", action="store_true")
 
     db_parser = describe_benchmark.build_arg_parser()
 
@@ -60,6 +70,21 @@ def main(argv: list[str] | None = None) -> None:
     print("=== describe_benchmark ===")
     build_args = db_parser.parse_args(remaining)
     config.check_required(build_args, describe_benchmark.REQUIRED_FLAGS)
+
+    # describe_benchmark rewrites the dataset file: keep its platform
+    # metadata (what people filled in) to merge back afterwards
+    want_platform = extra_args.platform or extra_args.platform_previous
+    previous_platform = None
+    platform_snapshots: dict[Path, dict] = {}
+    if want_platform:
+        if extra_args.platform_previous:
+            previous_platform = platform_metadata.read_block(extra_args.platform_previous)
+        else:
+            # which dataset file this run writes is known only afterwards
+            for old in Path("outputs").glob("*/*_dataset.jsonld"):
+                block = platform_metadata.read_block(old)
+                if block:
+                    platform_snapshots[old.resolve()] = block
     benchmark_path, dataset_path, snakefile_path = describe_benchmark.run(build_args)
 
     if benchmark_path is None:
@@ -88,6 +113,40 @@ def main(argv: list[str] | None = None) -> None:
         if extra_args.show_output:
             show_argv += ["--output", str(extra_args.show_output)]
         show_description.run(show_description.build_arg_parser().parse_args(show_argv))
+
+    if want_platform:
+        print("\n=== platform_metadata ===")
+        if dataset_path is None:
+            print("No dataset file was generated (--outputs standard or dataset writes it); "
+                  "the platform metadata is stored there, so it is skipped.")
+        else:
+            run_config = platform_metadata.load_run_config(config_path)
+            run_config.setdefault("software", getattr(build_args, "software", None))
+            run_config.setdefault("container", getattr(build_args, "container_image", None))
+            if previous_platform is None:
+                previous_platform = platform_snapshots.get(dataset_path.resolve())
+            platform_metadata.generate(
+                benchmark_path, config=run_config, dataset=dataset_path, previous=previous_platform,
+                software_name=getattr(build_args, "software_name", None) or benchmark_path.parent.name,
+            )
+            if not extra_args.no_platform_ai:
+                module_dir = getattr(build_args, "module_dir", None)
+                implementation = Path(module_dir) if module_dir else None
+                if implementation is not None and getattr(build_args, "implementation_path", None):
+                    implementation = implementation / build_args.implementation_path
+                try:
+                    platform_metadata.fill_with_ai(
+                        dataset_path, implementation=implementation,
+                        provider=getattr(build_args, "provider", None), model=getattr(build_args, "model", None),
+                        software_name=getattr(build_args, "software_name", None) or benchmark_path.parent.name,
+                        verbose=getattr(build_args, "verbose", False),
+                        allow_model_fallback=not getattr(build_args, "no_model_fallback", False),
+                    )
+                except (RuntimeError, ValueError) as exc:
+                    print(f"The LLM could not propose the platform fields ({exc}); they stay placeholders.")
+            # the end of the review: check the LLM's proposals, fill in the rest
+            if not getattr(build_args, "skip_review", False) and sys.stdin.isatty():
+                platform_metadata.run_review(dataset_path)
 
     exit_code = 0
     if not extra_args.skip_check:

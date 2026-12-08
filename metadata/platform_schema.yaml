@@ -1,0 +1,90 @@
+# SPDX-FileCopyrightText: 2026 Simulation-Benchmarks
+#
+# SPDX-License-Identifier: MIT
+#
+# The fields the model validation platform (benchmark-dashboard) shows, and
+# where each one comes from. metadata/platform.py loops over this file; to add
+# a field, add it here -- only a new `from:` extractor needs code.
+#
+# layer   benchmark       once per benchmark version
+#         implementation  once per software implementation of the benchmark
+#         run             every CI run: filled by the run's RO-Crate profile,
+#                         never by benchmantic (listed so CI can check it)
+#
+# source  description     read from <name>_benchmark.jsonld   (refreshed on every run)
+#         dataset         read from <name>_dataset.jsonld      (refreshed)
+#         config          read from the run config             (refreshed)
+#         llm             proposed by the LLM from the code    (kept once filled)
+#         human           written by the benchmark author      (kept once filled)
+#         run             written by CI                        (not in this file)
+#
+# A field that has no value yet is written as a placeholder, "‹label›"; the
+# dashboard shows placeholders as such. The LLM proposes a value for every
+# placeholder of an `llm` or `human` field (and the formula / ideal value of
+# each metric), except where `ai: false` -- identifiers and files it cannot
+# know. Its proposals are shown in the review and count once reviewed. `required: true` fields must not be
+# placeholders when `platform_metadata.py check --strict` runs (CI).
+
+schema_version: 0.1.0
+
+layers:
+  benchmark:
+    - {key: title,               label: Title,                         type: text,   source: config,      from: repository.title,     fallback: title, required: true}
+    - {key: version,             label: Benchmark version,             type: text,   source: description, from: version,              required: true}
+    - {key: summary,             label: Problem in a nutshell,         type: text,   source: config,      from: repository.summary,   fallback: summary_from_description, required: true}
+    - {key: source_description,  label: Description in the code,       type: text,   source: description, from: description}
+    - {key: alternative_names,   label: Other names,                   type: list,   source: llm}
+    - {key: vv_type,             label: Verification or validation,    type: enum,   source: llm,  values: [verification, validation], required: true}
+    - {key: research_field,      label: Field,                         type: text,   source: llm,  required: true}
+    - {key: governing_equations, label: Governing equations,           type: text,   source: llm}
+    - {key: regime,              label: Regime,                        type: list,   source: llm}
+    - {key: dimension,           label: Dimension,                     type: enum,   source: llm,  values: [1D, 2D, 3D]}
+    - {key: study_type,          label: Study type,                    type: list,   source: llm}
+    - {key: keywords,            label: Keywords,                      type: list,   source: config,      from: repository.keywords}
+    - {key: research_problem,    label: Research problem (MaRDI),      type: ref,    source: description, from: research_problem}
+    - {key: mathematical_model,  label: Mathematical model (MaRDI),    type: ref,    source: description, from: mathematical_model}
+    - {key: reference_solution,  label: Reference solution or data,    type: text,   source: llm,  required: true}
+    - {key: reference_equations, label: Reference solution (LaTeX),    type: latex,  source: human}
+    - {key: domain,              label: Domain,                        type: text,   source: human}
+    - {key: geometry_figure,     label: Geometry figure (file in the crate), type: file, source: human, ai: false}
+    - {key: boundary_conditions, label: Boundary conditions,           type: table,  source: llm,  columns: [boundary, condition, value]}
+    - {key: model_parameters,    label: Model parameters,              type: table,  source: description, from: constant_parameters}
+    - {key: derived_quantities,  label: Derived quantities,            type: table,  source: human, columns: [name, value]}
+    - {key: numerical_parameters, label: Numerical parameters,         type: table,  source: description, from: varying_parameters}
+    - {key: configurations,      label: Configurations,                type: table,  source: description, from: configurations}
+    - {key: metrics,             label: Comparison metrics,            type: table,  source: description, from: metrics,
+       human_columns: [formula, ideal_value]}
+    - {key: error_notes,         label: How the errors are measured,   type: text,   source: human}
+    - {key: plot_defaults,       label: Default plot axes,             type: object, source: description, from: plot_defaults}
+    - {key: authors,             label: Authors,                       type: list,   source: config,      from: repository.authors, fallback: dataset_authors}
+    - {key: license,             label: License,                       type: text,   source: description, from: license}
+    - {key: repository,          label: Benchmark repository,          type: url,    source: config,      from: repository.url, fallback: repository_url_from_name}
+    - {key: doi,                 label: DOI,                           type: text,   source: human, ai: false}
+
+  implementation:
+    - {key: software_name,       label: Software,                      type: text,   source: config, from: software,  fallback: software, required: true}
+    - {key: software_version,    label: Version,                       type: text,   source: config, from: repository.software_version, required: true}
+    - {key: software_url,        label: Software website,              type: url,    source: config, from: repository.software_url}
+    - {key: software_repository, label: Software source code,          type: url,    source: human}
+    - {key: language,            label: Language,                      type: text,   source: llm}
+    - {key: container,           label: Container image,               type: text,   source: config, from: container}
+    - {key: environment,         label: Environment,                   type: text,   source: llm}
+    - {key: workflow,            label: Workflow,                      type: text,   source: description, from: workflow}
+    - {key: discretization,      label: Numerical method,              type: text,   source: llm}
+    - {key: element_family,      label: Element family / scheme,       type: text,   source: llm}
+    - {key: cell_type,           label: Cell type,                     type: text,   source: llm}
+    - {key: solver,              label: Solver,                        type: text,   source: llm}
+    - {key: implementation_type, label: Implementation,                type: enum,   source: human, values: [core simulator, developer add-on, third-party add-on]}
+    - {key: dependencies,        label: Software dependencies,         type: list,   source: dataset, from: dependencies}
+    - {key: input_mapping,       label: Parameter mapping file,        type: file,   source: description, from: mapping_file}
+
+  run:
+    - {key: published,           label: Published,                     type: date,   source: run}
+    - {key: branch,              label: Branch,                        type: text,   source: run}
+    - {key: computed_on,         label: Computed on,                   type: text,   source: run}
+    - {key: submitted_by,        label: Submitted by,                  type: text,   source: run}
+    - {key: orcid,               label: ORCID,                         type: url,    source: run}
+    - {key: relation_to_software, label: Relation to software,         type: enum,   source: run, values: [developer, external user]}
+    - {key: computing_time_finest, label: Computing time, finest configuration, type: text, source: run}
+    - {key: remarks,             label: Submitter remarks,             type: text,   source: run}
+    - {key: provenance_record,   label: Provenance record (RO-Crate),  type: url,    source: run}

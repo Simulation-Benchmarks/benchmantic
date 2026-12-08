@@ -182,6 +182,57 @@ catalog's `run_benchmark.py` writes it) and runs the simulation in the
 container; set `BENCHMARK_CONTAINER` to a local `.sif` to use that instead of
 the published image.
 
+## For the model validation platform
+
+`workflow.py --platform` (or `platform: true` in the run config) also adds to
+`<name>_dataset.jsonld` what the model validation platform
+([benchmark-dashboard](https://github.com/Simulation-Benchmarks/benchmark-dashboard))
+shows beyond the description -- tags, reference solution, boundary conditions,
+model and numerical parameters, metric formulas, and per software its method,
+solver and environment. It is one property of the dataset's root entity,
+`platformMetadata`, a JSON value (`"@type": "@json"`), so the description and
+the rest of the crate are unchanged.
+[`metadata/platform_schema.yaml`](metadata/platform_schema.yaml) lists every
+field and where it comes from:
+
+| Source | Filled by | On regeneration |
+|---|---|---|
+| `description`, `dataset`, `config` | benchmantic, from its own outputs and the run config | refreshed |
+| `llm`, `human` | the LLM or the author; `‹placeholder›` until then | kept |
+| `run` | CI, in each run's RO-Crate (never here) | -- |
+
+Running benchmantic again rewrites the dataset file; `workflow.py` keeps the
+platform fields filled in before (from `outputs/<software>/`, or
+`--platform-previous` for the copy in the benchmark repository).
+
+```bash
+python3 platform_metadata.py generate outputs/dumux/<name>_benchmark.jsonld --config run.yaml
+# another software of the same benchmark goes into the same dataset file:
+python3 platform_metadata.py generate outputs/openfoam/<name>_benchmark.jsonld \
+    --config openfoam.yaml --dataset benchmark/1.0.0/<name>_dataset.jsonld
+# CI: complete, and still matching the description?
+python3 platform_metadata.py check benchmark/1.0.0/<name>_dataset.jsonld \
+    --benchmark benchmark/1.0.0/<name>_benchmark.jsonld --strict
+```
+
+**Filling it in.** `workflow.py --platform` lets the LLM propose every
+placeholder it can, from the code and the description, in one request (the
+same LLM and key as for the parameters; `--no-platform-ai` to skip). Only what
+it cannot know stays for you: the DOI and the geometry figure (`ai: false` in
+the schema). The review then shows its proposals, least sure first, with why
+it chose them: Enter accepts, typing replaces. Later,
+`platform_metadata.py ai <dataset file> --implementation <folder>` asks the LLM
+again for what is still empty, and `platform_metadata.py review <dataset file>`
+reviews again. Proposals and what you accepted are remembered (`_ai`,
+`_reviewed` in the block) and kept when benchmantic runs again. A web page does the
+same through two commands: `form` prints every field as JSON (label, type,
+choices, value, whether it may be edited and still needs a value), and
+`apply <dataset file> answers.json` writes back `{"benchmark.vv_type":
+"verification", ...}`, rejecting what does not fit the schema.
+
+To add a field, add it to the schema; only a new kind of source value needs an
+extractor in [`metadata/platform.py`](metadata/platform.py).
+
 ## A benchmark repository
 
 `create_benchmark_repo.py` turns the outputs into a repository laid out like
