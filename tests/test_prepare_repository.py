@@ -90,7 +90,7 @@ def test_files_and_copy_md(tmp_path, outputs):
     assert not [m for lvl, m in platform.check(general) if lvl == "error"]
 
     wf = (out / ".github/workflows/run.yml").read_text()
-    assert f"benchmark/1.0.0/{f"{stem}_benchmark.jsonld"}" in wf and "old_description" not in wf
+    assert f"benchmark/1.0.0/{stem}_benchmark.jsonld" in wf and "old_description" not in wf
     assert [r for r, _ in plan.remove] == ["dumux/metadata_for_ui.jsonld"]
     assert "REUSE.toml" in [f for f, _, _ in plan.files]
     assert any("Same 3 configurations" in c for c in plan.checks)
