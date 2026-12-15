@@ -41,7 +41,11 @@ Rules:
 - "list": a JSON array of short strings.
 - "enum": exactly one of the allowed values.
 - "table": a JSON array of row objects with exactly the given columns.
-- "columns of rows": a JSON array with one object per named row: its "name" and the asked columns.
+- "columns of rows": a JSON array with one object per named row: its "name" and the asked columns, e.g.
+  {"path": "benchmark.metrics", "value": [{"name": "l2_error_u", "formula": "\\lVert u_h - u \\rVert_{L^2}", \
+"ideal_value": "0"}], "confidence": 0.8, "explanation": "..."}
+- Files marked "(environment)" come first: read versions, installation and dependencies from them \
+(Dockerfile, conda environment, requirements, dune.module, build scripts -- comments included).
 - Do not invent identifiers: no DOIs, URLs, ORCIDs or version numbers that are not in the \
 input or well known for this software. If you cannot tell, give value null and confidence 0.
 - Keep text to one or two sentences. Use SI units.
@@ -50,6 +54,8 @@ Return the JSON array only."""
 
 def _field_request(target: dict[str, Any]) -> dict[str, Any]:
     out = {"path": target["path"], "label": target["label"], "type": target["type"]}
+    if target.get("help"):
+        out["what to write"] = target["help"]
     if target.get("values"):
         out["allowed values"] = target["values"]
     if target.get("columns"):

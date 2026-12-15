@@ -23,7 +23,7 @@ python3 create_benchmark_repo.py --config <run config>    # the benchmark reposi
 A run config needs `implementation` (a folder or a GitHub/GitLab link), `software`
 and `container`; `examples/taylor-couette-flow/benchmantic.yaml` is a complete one
 that runs without an LLM. Outputs land in `outputs/<software-name>/`
-(`*_benchmark.jsonld`, `*_dataset.jsonld`, `*_mapping.json`, `Snakefile`, `review.md`).
+(`*_benchmark.jsonld`, `*_dataset.jsonld`, `*_mapping.json`, `Snakefile`, `review.xlsx`, `description.md`).
 
 ## Unattended runs (CI, scripts)
 

@@ -7,7 +7,7 @@
 show_description.py
 
 Shows a benchmark description as Markdown tables -- the benchmark, its
-dependencies, parameters and metrics -- and saves them as review.md next to
+dependencies, parameters and metrics -- and saves them as description.md next to
 it. The dataset description (<name>_dataset.jsonld, with authors and
 dependencies) is found next to it, or given with --dataset-jsonld.
 
@@ -292,15 +292,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                           "metadata_jsonld; if none is found, those rows/sections are just omitted.")
     ap.add_argument("--output", type=Path, default=None,
                      help="Save the Markdown tables to this file instead of the default "
-                          "<input directory>/review.md (e.g. outputs/dumux/rotating_cylinders_benchmark.jsonld -> "
-                          "outputs/dumux/review.md).")
+                          "<input directory>/description.md (e.g. outputs/dumux/rotating_cylinders_benchmark.jsonld -> "
+                          "outputs/dumux/description.md).")
     ap.add_argument("--no-save", action="store_true",
-                     help="Only print to stdout -- don't save a review.md (or --output) file at all.")
+                     help="Only print to stdout -- don't save a description.md (or --output) file at all.")
     ap.add_argument("--quiet", action="store_true",
-                     help="Don't print the rendered Markdown tables to stdout -- still saves review.md "
+                     help="Don't print the rendered Markdown tables to stdout -- still saves description.md "
                           "(or --output) unless --no-save is also given, and still prints the 'Saved ...' "
                           "confirmation line. Useful when this is called as one step of a larger pipeline "
-                          "(describe_benchmark.py, workflow.py) that already lists review.md among its "
+                          "(describe_benchmark.py, workflow.py) that already lists description.md among its "
                           "generated files, where dumping the full table to the terminal on top of that -- "
                           "sometimes twice, once per caller -- is mostly just noise to scroll past.")
     return ap
@@ -330,9 +330,9 @@ def run(args: argparse.Namespace) -> None:
 
     if not args.no_save:
         # Default: save right next to the input (e.g. outputs/dumux/benchmark.jsonld
-        # -> outputs/dumux/review.md), so the table lives alongside benchmark.jsonld
+        # -> outputs/dumux/description.md), so the table lives alongside benchmark.jsonld
         # and the Snakefile zip -- not just in stdout/terminal scrollback.
-        save_path = args.output or (args.metadata_jsonld.parent / "review.md")
+        save_path = args.output or (args.metadata_jsonld.parent / "description.md")
         save_path.write_text(text, encoding="utf-8")
         print(f"Saved {save_path}" if args.quiet else f"\nSaved {save_path}")
 

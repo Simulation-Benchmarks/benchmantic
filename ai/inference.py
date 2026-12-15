@@ -1203,6 +1203,11 @@ def _query_llm_json_array_one_model(
     raise RuntimeError(f"All {retries} attempts failed.") from last_error
 
 
+#: Set while review_table.py rebuilds the files from the reviewed answers:
+#: that must never ask the LLM (it would replace what was just reviewed).
+NO_LLM_ENV = "BENCHMANTIC_NO_LLM"
+
+
 def _query_llm_json_array(
     *,
     provider: str,
@@ -1237,6 +1242,9 @@ def _query_llm_json_array(
     default would be, since the alternative is failing the run outright
     for exactly the problem this feature exists to solve.
     """
+    if os.environ.get(NO_LLM_ENV):
+        raise RuntimeError(f"no stored answer for {item_count} {item_label}(s), and saving the review never "
+                           "asks the LLM -- run workflow.py again to ask it, then review")
     client = get_client(provider)
     if tpm_budget == DEFAULT_TPM_BUDGET:          # not set by the user: the provider's own default
         tpm_budget = int(PROVIDER_CONFIG[provider].get("tpm_budget", tpm_budget))

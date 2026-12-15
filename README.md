@@ -8,7 +8,8 @@ if you like, a whole benchmark repository like
 -- on GitHub, with its CI.
 
 An LLM works out what each input and output means (name, unit, quantity kind);
-you review its answers, and they are stored, so a benchmark is described the
+you review its answers once, at the end, in one set of editable tables, and they
+are stored, so a benchmark is described the
 same way every time.
 
 ```
@@ -19,7 +20,8 @@ implementation (folder or GitHub/GitLab link)
    │                                        <name>_dataset.jsonld     authors, license, dependencies
    │                                        <name>_mapping.json       parameters -> software inputs
    │                                        Snakefile                 runs every configuration
-   │                                        review.md                 everything as tables
+   │                                        review.xlsx               the review (also in the browser)
+   │                                        description.md            the description as tables (read only)
    │
    └─ create_benchmark_repo.py ──────────▶ a benchmark repository (optionally on GitHub)
 ```
@@ -60,8 +62,89 @@ container: registry.example.org/my-benchmark:1.0   # the image it runs in
 ```
 
 and run `python3 workflow.py --config my-benchmark.yaml`. benchmantic shows
-the inputs it found and asks which ones differ between configurations, asks
-the LLM what they mean, and shows you its answers to review.
+the inputs it found and asks which ones differ between configurations, and
+asks the LLM what they mean. Then you review everything once:
+see [The review](#the-review).
+
+## The review
+
+A run asks only two things on the way (which inputs differ between
+configurations, and which files to write); everything the LLM answered is
+reviewed once, at the end: one table each for the parameters (name, unit,
+quantity kind, type, description), the metrics (with the formula and ideal
+value the platform shows), the parameter mapping (with what each expression
+gives in every configuration), the MaRDI research problem and model, and --
+with `--platform` -- the benchmark's and each software's platform fields.
+`*` marks a required field or column; **Check** shows how sure the LLM was
+(⚠ below `review_below_confidence`; red: required and still empty). Two ways, the same tables:
+
+```bash
+# in the browser: a page served from this computer only; edit, then Save.
+# Closing the page (or its Done button) ends the command.
+python3 review_table.py open outputs/dumux
+# in Excel or Numbers: workflow.py has written outputs/dumux/review.xlsx
+python3 review_table.py apply outputs/dumux/review.xlsx
+```
+
+Each edit goes where benchmantic keeps that answer (the stored LLM answers
+next to the implementation, the dataset file's platform fields), and the JSON
+files, the mapping and the Snakefile are rebuilt from them -- no LLM call. A
+renamed parameter is renamed everywhere. Saving never asks the LLM: it uses
+the stored answers (a `clear-cache` in the run config is ignored for it), and
+stops with a message if one is missing. Edits that do not fit (a quantity kind
+that is not one, `4D` for the dimension) are reported and left out; the tables
+then show the result. Corrections are remembered for other benchmarks, as
+before.
+
+## Into an existing benchmark repository
+
+For a benchmark repository that already exists (with its own Snakefiles and
+CI, like rotating-cylinders), benchmantic prepares the files to copy instead
+of a new repository -- and changes nothing in it:
+
+```bash
+# on a new branch of the repository, made from main, with the changes committed:
+python3 prepare_repository.py outputs/dumux --repository ../rotating-cylinders --branch
+# (--branch NAME to name it, --base to start elsewhere, --push to push it too,
+#  default name benchmantic/<software>-<date>-<time>;
+#  --pr to push and open a draft pull request, so the workflows that only run
+#  for main run on it; it also lists how each workflow runs for the branch)
+
+# If the repository already has general metadata (benchmark/<version>/<name>_metadata.jsonld),
+# only this software's part is added; general fields empty there are filled, and for
+# fields with a different value you are asked which to keep, or write your own (--on-conflict existing|new
+# to decide for all; without a terminal the existing value is kept).
+
+# or only the files, each at its path in the repository, and COPY.md:
+python3 prepare_repository.py outputs/dumux --repository ../rotating-cylinders
+```
+
+- with a reference (the software was mapped onto an existing description):
+  no new description and no new version -- the existing description stays the
+  benchmark's, CI keeps reading it, and the mapping goes into the software's
+  folder (`dumux/<name>_mapping.json`);
+- without one (a new benchmark problem, or a changed configuration):
+  `benchmark/<version>/<name>_benchmark.jsonld`, the description, in the
+  existing version whose definition (configurations, parameters, units,
+  values) it matches. A benchmark version names that definition; new metadata,
+  CI or images are repository releases (CHANGELOG), not a new version. Only a
+  changed definition is a new version: then it stops, lists the differences,
+  and needs `--version`. A copy of the same benchmark under another version is
+  listed for removal;
+- `benchmark/<version>/<name>_metadata.jsonld`: the general metadata (benchmark
+  fields, authors, license), with `implementationFiles` naming each software's file;
+- `<software>/<name>_<software>_metadata.jsonld` (e.g.
+  `dumux/rotating_cylinders_dumux_metadata.jsonld`): that
+  software's metadata (method, solver, environment, dependencies). Fields
+  already in the repository (other software, values filled in there) are kept;
+- every file that names the description CI uses now (workflows, README, ...),
+  rewritten to name the new one;
+- `REUSE.toml`, if it does not license the new files yet.
+
+COPY.md is short: the commands to copy and commit, one line per file, the
+files to delete, lines to edit by hand, and a check that the old and new
+descriptions have the same configurations, parameters and units -- which the
+repository's run scripts read by name; then nothing else needs to change.
 
 ## The run config
 
@@ -75,14 +158,14 @@ The same keys work for every simulation software
 | `container` | the container image the simulation runs in (required) |
 | `reference` | an existing description of the same benchmark to map onto; `none` for none (default: looked for) |
 | `llm_provider`, `llm_model` | which LLM -- see below |
-| `review_below_confidence` | you review every answer less sure than this (default 0.7) |
+| `review_below_confidence` | the review marks answers less sure than this with ⚠ (default 0.7) |
 | `verbose` | show more detail while running |
 | `software_description` | your own description of the software (see below) |
 
 Every command-line option also works as a key, by its name
 (`python3 describe_benchmark.py --help` lists them), e.g. `scenario-params`
-(the inputs that differ between configurations) and `skip-review` (for runs
-without a terminal). A value on the command line wins over the file.
+(the inputs that differ between configurations) and `skip-review` (no
+questions: for runs without a terminal). A value on the command line wins over the file.
 
 ## The LLM
 
@@ -98,13 +181,11 @@ The key comes from `LLM_API_KEY` or the variable above, `--llm-api-key`, or
 is asked for -- never from the run config, which gets shared. Without
 `llm_provider`, the first LLM whose key is set is used.
 
-- **Review.** Answers below `review_below_confidence`, or with a problem
-  benchmantic spotted, are shown for review (a full-screen view on a terminal,
-  plain text otherwise); `skip-review: true` accepts them as they are.
-- **Stored answers.** The reviewed answers are saved next to the
-  implementation (`.parameter_metadata_cache.json`,
-  `.metric_metadata_cache.json`) and reused; `--clear-cache` asks again. To fix
-  an answer later, edit the file and run again.
+- **Review.** Nothing is asked while the run works: every answer is in
+  the review at the end (see [The review](#the-review)).
+- **Stored answers.** The answers are saved next to the implementation
+  (`.parameter_metadata_cache.json`, `.metric_metadata_cache.json`) and reused;
+  `--clear-cache` asks again. The review is the way to change them.
 - **Corrections** you make are remembered and shown to the LLM for similar
   inputs of other benchmarks.
 - **Limits.** Requests are batched under a tokens-per-minute budget
@@ -174,7 +255,7 @@ them).
 | `snakefile-only` | | | ✓ (no LLM; parameters keep their software names and no units) |
 
 `workflow.py` then renders the description as Markdown (`show_description.py`
--> `review.md`) and checks it (`verify_description.py`: the SHACL shapes of
+-> `description.md`) and checks it (`verify_description.py`: the SHACL shapes of
 [semantic-benchmark](https://pypi.org/project/semantic-benchmark/), then
 loading it with its `BenchmarkLoader`); its exit code is the check's, so it can
 gate CI. The Snakefile reads each configuration's `parameters.json` (as the
@@ -219,16 +300,20 @@ python3 platform_metadata.py check benchmark/1.0.0/<name>_dataset.jsonld \
 placeholder it can, from the code and the description, in one request (the
 same LLM and key as for the parameters; `--no-platform-ai` to skip). Only what
 it cannot know stays for you: the DOI and the geometry figure (`ai: false` in
-the schema). The review then shows its proposals, least sure first, with why
-it chose them: Enter accepts, typing replaces. Later,
+the schema). Its proposals are in the review, with how sure it was. Later,
 `platform_metadata.py ai <dataset file> --implementation <folder>` asks the LLM
-again for what is still empty, and `platform_metadata.py review <dataset file>`
-reviews again. Proposals and what you accepted are remembered (`_ai`,
-`_reviewed` in the block) and kept when benchmantic runs again. A web page does the
+again for what is still empty. Proposals and what you reviewed are remembered
+(`_ai`, `_reviewed` in the block) and kept when benchmantic runs again. A web page does the
 same through two commands: `form` prints every field as JSON (label, type,
 choices, value, whether it may be edited and still needs a value), and
 `apply <dataset file> answers.json` writes back `{"benchmark.vv_type":
 "verification", ...}`, rejecting what does not fit the schema.
+
+The software version, when the run config does not give it, is read from the
+implementation's environment files without the LLM (`metadata/environment.py`:
+Dockerfile, conda environment, requirements, `dune.module`, build scripts --
+in its folder and the folders above it); the review shows the file and line.
+The LLM gets the same files first, for what a pattern cannot read.
 
 To add a field, add it to the schema; only a new kind of source value needs an
 extractor in [`metadata/platform.py`](metadata/platform.py).
@@ -315,7 +400,12 @@ Locally: `pip install -r requirements.txt pytest numpy httpx reuse`, then
 ```
 workflow.py              describe -> show -> verify, in one command
 describe_benchmark.py    describe: the description, dataset, mapping and Snakefile
-show_description.py      a description as Markdown tables (review.md)
+show_description.py      a description as Markdown tables
+review_table.py          the review: tables in the browser or review.xlsx, applied to the JSON files
+review_server.py, review_page.html   the browser review (a local page)
+platform_metadata.py     the model validation platform's fields in the dataset file
+metadata/environment.py  software versions from Dockerfiles, conda, requirements, dune.module
+prepare_repository.py    the files to copy into an existing benchmark repository (+ COPY.md)
 verify_description.py    checks a description against semantic-benchmark
 create_benchmark_repo.py a benchmark repository from the outputs
 discover_benchmarks.py   entries of the DuMux benchmark list without a repository yet

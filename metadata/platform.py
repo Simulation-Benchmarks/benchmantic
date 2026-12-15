@@ -40,7 +40,7 @@ import yaml
 from metadata.graph import node_id
 
 SCHEMA_PATH = Path(__file__).with_name("platform_schema.yaml")
-SCHEMA_URL = ("https://github.com/Simulation-Benchmarks/benchmantic/blob/platform-metadata/"
+SCHEMA_URL = ("https://github.com/Simulation-Benchmarks/benchmantic/blob/ui_metadata/"
               "metadata/platform_schema.yaml")
 
 #: The property on the dataset file's root entity, and its context entry.
@@ -92,6 +92,10 @@ class Sources:
     benchmark_file: str = ""
     mapping_file: str | None = None
     software_dir: str = "software"
+    #: the implementation's folder (its environment files: Dockerfile, conda, ...)
+    implementation_dir: Path | None = None
+    #: where a value was found, when that is worth showing: {key: "docker/Dockerfile line 12"}
+    notes: dict[str, str] = field(default_factory=dict)
 
     @property
     def root(self) -> dict[str, Any]:
@@ -191,6 +195,8 @@ def _labelled_ref(node: dict[str, Any]) -> dict[str, Any] | None:
 def _clean_doxygen(text: str) -> str:
     lines = [ln for ln in text.splitlines() if not ln.strip().startswith(("\\ingroup", "\\file"))]
     text = "\n".join(lines).replace("\\brief", "").strip()
+    text = re.sub(r"[ \t]+", " ", text)                       # continuation-line indentation
+    text = re.sub(r" *\n *", "\n", text)
     return re.sub(r"\\f\$(.*?)\\f\$", r"$\1$", text)
 
 
@@ -236,6 +242,7 @@ EXTRACTORS: dict[str, Callable[[Sources], Any]] = {
     },
     "license": lambda s: (s.node(s.root.get("license")).get("name") or _short_iri(s.root.get("license"))),
     "software": lambda s: next((n.get("label") for n in s.benchmark.values() if n.get("@type") == "tool"), None),
+    "environment_version": lambda s: _environment_version(s),
     "workflow": lambda s: f"Snakemake · {s.software_dir}/Snakefile",
     "mapping_file": lambda s: s.mapping_file,
     "dependencies": lambda s: (s.dataset.get("./") or {}).get("schema:softwareRequirements") or None,
@@ -252,11 +259,25 @@ EXTRACTORS: dict[str, Callable[[Sources], Any]] = {
 }
 
 
+def _environment_version(src: Sources) -> str | None:
+    """The software's version from its environment files (no LLM)."""
+    from metadata.environment import version_of
+
+    software = (_config_get(src.config, "software") or EXTRACTORS["software"](src) or src.software_dir)
+    found = version_of(str(software), src.implementation_dir)
+    if found is None:
+        return None
+    src.notes["software_version"] = found.where()
+    return found.version
+
+
 def _read(spec: dict[str, Any], src: Sources) -> Any:
     """The value of one auto-sourced field, or None."""
     name = spec["from"]
     if spec["source"] == "config":
         value = _config_get(src.config, name)
+        if isinstance(value, str):  # YAML folded/indented text: one space between words
+            value = re.sub(r"[ \t]+", " ", value).strip()
         if spec["key"] == "authors" and value:
             value = [_parse_author(a) for a in _as_list(value)]
     else:
@@ -307,6 +328,7 @@ def _build_layer(fields: list[dict], src: Sources, old: dict[str, Any]) -> tuple
     layer: dict[str, Any] = {}
     sources: dict[str, str] = {}
     changed: list[str] = []
+    found: dict[str, str] = {}
     for spec in fields:
         key, source = spec["key"], spec["source"]
         previous = old.get(key)
@@ -320,6 +342,8 @@ def _build_layer(fields: list[dict], src: Sources, old: dict[str, Any]) -> tuple
                 else:
                     value = _read_fallback(spec, src)
                     value = placeholder(spec) if value is None else value
+                    if key in src.notes and not is_placeholder(value):
+                        found[key] = src.notes[key]
             elif spec.get("human_columns") and isinstance(value, list):
                 value = _merge_table_rows(value, previous, spec["human_columns"])
             if previous is not None and not is_placeholder(previous) and previous != value:
@@ -329,6 +353,8 @@ def _build_layer(fields: list[dict], src: Sources, old: dict[str, Any]) -> tuple
         layer[key] = value
         sources[key] = source
     layer["_sources"] = sources
+    if found:
+        layer["_found"] = found
     for meta in ("_ai", "_reviewed"):  # the LLM's notes and what a person confirmed
         kept = {k: v for k, v in (old.get(meta) or {}).items() if k in layer} if meta == "_ai" else \
             [k for k in (old.get(meta) or []) if k in layer]
@@ -408,7 +434,7 @@ def dataset_path_for(benchmark_path: Path) -> Path:
 
 def sources_from_files(benchmark_path: Path, *, dataset_path: Path | None = None,
                        mapping_path: Path | None = None, config: dict[str, Any] | None = None,
-                       software_dir: str | None = None) -> Sources:
+                       software_dir: str | None = None, implementation_dir: Path | None = None) -> Sources:
     from metadata.graph import load_graph
 
     by_id = load_graph(benchmark_path)
@@ -429,6 +455,7 @@ def sources_from_files(benchmark_path: Path, *, dataset_path: Path | None = None
         benchmark_file=benchmark_path.name,
         mapping_file=mapping_path.name if mapping_path else None,
         software_dir=software_dir,
+        implementation_dir=Path(implementation_dir) if implementation_dir else None,
     )
 
 
@@ -453,7 +480,7 @@ def check(block: dict[str, Any], schema: dict[str, Any] | None = None, *,
         if not isinstance(layer, dict):
             out.append(("error", f"{where}: missing"))
             return
-        known = {f["key"] for f in fields} | {"_sources", "_ai", "_reviewed"}
+        known = {f["key"] for f in fields} | {"_sources", "_ai", "_reviewed", "_found"}
         for extra in sorted(set(layer) - known):
             out.append(("warning", f"{where}.{extra}: not in the schema"))
         for spec in fields:
@@ -476,9 +503,15 @@ def check(block: dict[str, Any], schema: dict[str, Any] | None = None, *,
             elif t == "object" and not isinstance(value, dict):
                 out.append(("error", f"{key}: expected an object"))
 
-    check_layer("benchmark", doc.get("benchmark"), schema["layers"]["benchmark"])
+    # scope: "benchmark" (the general file, benchmark/<version>/), "implementation"
+    # (one software's file, in its folder), or neither (everything in one block)
+    scope = doc.get("scope")
+    if scope != "implementation":
+        check_layer("benchmark", doc.get("benchmark"), schema["layers"]["benchmark"])
     impls = doc.get("implementations")
-    if not isinstance(impls, dict) or not impls:
+    if scope == "benchmark":
+        impls = {}
+    elif not isinstance(impls, dict) or not impls:
         out.append(("error", "implementations: none"))
     else:
         for name, impl in impls.items():
@@ -490,7 +523,7 @@ def check(block: dict[str, Any], schema: dict[str, Any] | None = None, *,
         for k in sorted(run_keys & set(layer)):
             out.append(("error", f"{where}.{k}: a run field; it belongs in the run's RO-Crate"))
 
-    if benchmark_src is not None:
+    if benchmark_src is not None and scope != "implementation":
         recorded = (doc.get("isBasedOn") or {}).get("sourceHash")
         if recorded != source_hash(benchmark_src):
             out.append(("error", "stale: the parameters, metrics or configurations in "
@@ -536,7 +569,9 @@ def form(block: dict[str, Any], schema: dict[str, Any] | None = None) -> dict[st
                 "type": spec["type"],
                 "source": spec["source"],
                 "required": bool(spec.get("required")),
-                "editable": spec["source"] in EDITABLE_SOURCES or bool(editable_cols),
+                # read from the config or code, but empty there: a person may fill it in
+                "editable": spec["source"] in EDITABLE_SOURCES or bool(editable_cols)
+                            or (spec["type"] != "table" and is_placeholder(value)),
                 "needs_value": _unfilled(spec, value),
                 "value": None if is_placeholder(value) else value,
             }
@@ -544,7 +579,7 @@ def form(block: dict[str, Any], schema: dict[str, Any] | None = None) -> dict[st
             if ai:
                 entry["ai"] = ai  # {confidence, explanation}
             entry["needs_review"] = bool(ai) and spec["key"] not in (layer.get("_reviewed") or [])
-            for opt in ("values", "columns"):
+            for opt in ("help", "values", "columns"):
                 if spec.get(opt):
                     entry[opt] = spec[opt]
             if editable_cols:
@@ -592,14 +627,22 @@ def apply(block: dict[str, Any], answers: dict[str, Any],
             continue
         layer, spec = found
         cols = spec.get("human_columns")
-        if spec["source"] not in EDITABLE_SOURCES and not cols:
+        proposed = spec["key"] in (layer.get("_ai") or {})
+        if spec["source"] not in EDITABLE_SOURCES and not cols and not is_placeholder(layer.get(spec["key"])) \
+                and not proposed:
             problems.append(f"{path}: read from the {spec['source']}; change it there")
             continue
         if cols:  # e.g. metrics: only the formula / ideal value columns, matched by row name
             if not isinstance(value, list):
                 problems.append(f"{path}: expected rows")
                 continue
-            by_name = {r.get("name"): r for r in value if isinstance(r, dict)}
+            if isinstance(value, dict):  # {"<name>": {formula, ideal_value}} instead of rows
+                value = [{"name": k, **v} for k, v in value.items() if isinstance(v, dict)]
+            by_name = {}
+            for r in value:
+                if isinstance(r, dict):
+                    name = next((r.get(k) for k in ("name", "row", "metric", "key", "output") if r.get(k)), None)
+                    by_name[name] = r
             for row in layer.get(spec["key"]) or []:
                 for c in cols:
                     new = (by_name.get(row.get("name")) or {}).get(c, row.get(c))
@@ -637,6 +680,8 @@ def ai_targets(block: dict[str, Any], schema: dict[str, Any] | None = None) -> l
     targets = []
     for f in form(block, schema)["fields"]:
         prefix, key = f["path"].rsplit(".", 1)
+        # also fields normally read from the run config but missing there
+        # (e.g. the software version: the LLM reads the environment files)
         if not f["editable"] or not f["needs_value"] or (prefix, key) in no_ai:
             continue
         if f.get("editable_columns"):
@@ -669,9 +714,12 @@ def apply_proposals(block: dict[str, Any], proposals: list[dict[str, Any]],
         path, value = p.get("path"), p.get("value")
         if path not in targets or value in (None, "", []):
             continue
+        layer, spec = _spec_at(block, schema, path)
+        before = json.dumps(layer.get(spec["key"]), sort_keys=True, ensure_ascii=False)
         if apply(block, {path: value}, schema, by="llm"):
             continue  # did not fit the schema: stays a placeholder
-        layer, spec = _spec_at(block, schema, path)
+        if json.dumps(layer.get(spec["key"]), sort_keys=True, ensure_ascii=False) == before:
+            continue  # nothing usable in it
         layer.setdefault("_ai", {})[spec["key"]] = {
             "confidence": p.get("confidence"), "explanation": p.get("explanation", "")}
         filled.append(path)

@@ -72,16 +72,17 @@ def test_reads_description_and_config(tmp_path):
     doc = _block(out)
     b = doc["benchmark"]
     assert b["title"] == "Linear-elastic plate with hole"
-    assert b["version"] == "1.1.0" and b["license"] == "MIT"
+    assert b["version"] == "1.1.0" and "license" not in b and "authors" not in b
     assert b["research_problem"] == {"label": "Kirsch problem", "id": "https://portal.mardi4nfdi.de/entity/Q1"}
     assert [r["name"] for r in b["model_parameters"]] == ["radius"]
     assert b["numerical_parameters"][0]["values"] == [0.1, 0.05]
     assert b["plot_defaults"]["x_options"] == ["element_size"]
     assert b["metrics"][0]["formula"] == "‹formula›"
-    assert b["authors"][0]["orcid"] == "https://orcid.org/0000-0002-1825-0097"
     assert platform.is_placeholder(b["vv_type"])
     impl = doc["implementations"]["fenics"]
     assert impl["software_version"] == "0.9.0" and impl["workflow"] == "Snakemake · fenics/Snakefile"
+    assert impl["license"] == "MIT"  # authors and license belong to an implementation
+    assert impl["authors"][0]["orcid"] == "https://orcid.org/0000-0002-1825-0097"
     assert impl["dependencies"] == ["dolfinx@abc123"]
 
 
@@ -176,26 +177,10 @@ def test_form_and_apply(tmp_path):
     assert platform.is_placeholder(block["benchmark"]["vv_type"])
 
 
-def test_terminal_review(tmp_path, monkeypatch):
-    bench = _write(tmp_path, _benchmark_graph())
-    out = platform_metadata.generate(bench, config=CONFIG, software_name="fenics", quiet=True)
-    typed = iter(["Kirsch problem", "1", ""])  # other names, vv_type (choice 1), skip the next
-    def fake_input(prompt=""):
-        try:
-            return next(typed)
-        except StopIteration:
-            raise EOFError
-    monkeypatch.setattr("builtins.input", fake_input)
-    platform_metadata.run_review(out)
-    b = _block(out)["benchmark"]
-    assert b["alternative_names"] == ["Kirsch problem"] and b["vv_type"] == "verification"
-    assert platform.is_placeholder(b["research_field"])
-
-
-def test_llm_proposals_then_review(tmp_path, monkeypatch):
+def test_llm_proposals(tmp_path, monkeypatch):
     """The LLM fills the placeholders it may (not the DOI or the figure);
     its answers are checked against the schema, kept with their confidence,
-    and count as reviewed only after the review."""
+    and count as reviewed only once a person has seen them."""
     from ai import platform_inference
 
     bench = _write(tmp_path, _benchmark_graph())
@@ -233,21 +218,61 @@ def test_llm_proposals_then_review(tmp_path, monkeypatch):
     fields = {f["path"]: f for f in platform.form(b)["fields"]}
     assert fields["benchmark.vv_type"]["needs_review"] and not fields["benchmark.vv_type"]["needs_value"]
 
-    # the review: least sure first -- regime (0.5): accept; solver (0.6): replace; Ctrl-D
-    typed = iter(["", "iterative CG"])
-    def fake_input(prompt=""):
-        try:
-            return next(typed)
-        except StopIteration:
-            raise EOFError
-    monkeypatch.setattr("builtins.input", fake_input)
-    platform_metadata.run_review(out)
+    # a person's answer (the review / a web form) replaces a proposal and counts as reviewed
+    block = _block(out)
+    platform.apply(block, {"implementations.fenics.solver": "iterative CG"})
+    platform.mark_reviewed(block, ["benchmark.regime"])
+    stored = json.loads(out.read_text())
+    platform.embed(stored, block)
+    out.write_text(json.dumps(stored))
     b = _block(out)
     assert b["implementations"]["fenics"]["solver"] == "iterative CG"
-    assert "regime" in b["benchmark"]["_reviewed"] and "vv_type" not in b["benchmark"].get("_reviewed", [])
+    assert "solver" in b["implementations"]["fenics"]["_reviewed"]
+    assert "regime" in b["benchmark"]["_reviewed"] and "vv_type" not in b["benchmark"]["_reviewed"]
 
     # regenerating keeps proposals and reviews
     platform_metadata.generate(bench, config=CONFIG, software_name="fenics", quiet=True)
     b = _block(out)
     assert b["benchmark"]["_ai"]["vv_type"]["confidence"] == 0.95 and "regime" in b["benchmark"]["_reviewed"]
     assert b["benchmark"]["metrics"][0]["formula"] == "||u_h-u||"
+
+
+def test_software_version_from_environment_files(tmp_path):
+    """Missing in the run config: read from the Dockerfile / conda / dune.module
+    (no LLM), and the review says where it was found."""
+    from metadata import environment
+
+    impl = tmp_path / "impl" / "code"
+    impl.mkdir(parents=True)
+    (tmp_path / "impl" / "Dockerfile").write_text(
+        "FROM ubuntu:22.04\nRUN git clone -b releases/3.9 https://git.iws.uni-stuttgart.de/dumux-repositories/dumux.git\n")
+    found = environment.version_of("DuMux", impl)
+    assert found.version == "3.9" and found.where() == "../Dockerfile line 2"
+    (impl / "environment.yml").write_text("dependencies:\n  - fenics-dolfinx=0.9.0\n")
+    assert environment.version_of("FEniCS", impl).version == "0.9.0"
+
+    bench = _write(tmp_path, _benchmark_graph())
+    config = {**CONFIG, "software": "DuMux", "repository": {k: v for k, v in CONFIG["repository"].items()
+                                                            if k != "software_version"}}
+    out = platform_metadata.generate(bench, config=config, software_name="dumux", implementation=impl, quiet=True)
+    impl_block = _block(out)["implementations"]["dumux"]
+    assert impl_block["software_version"] == "3.9"
+    assert impl_block["_found"]["software_version"] == "../Dockerfile line 2"
+
+
+def test_new_platform_fields_are_asked(tmp_path):
+    """The fields the dashboard needs and the RO-Crates lacked (geometry
+    caption, main dimensions, tag meanings, configuration notes, solvers,
+    stopping rule, tool-specific settings) are in the block and the LLM is
+    asked for them; the caption is for a person to write but the LLM may
+    propose it too."""
+    bench = _write(tmp_path, _benchmark_graph())
+    out = platform_metadata.generate(bench, config=CONFIG, software_name="fenics", quiet=True)
+    block = _block(out)
+    paths = {t["path"] for t in platform.ai_targets(block)}
+    for path in ("benchmark.domain_quantities", "benchmark.tag_meanings",
+                 "benchmark.configuration_notes", "benchmark.geometry_caption"):
+        assert path in paths, path
+    impl = next(iter(block["implementations"]))
+    for key in ("nonlinear_solver", "linear_solver", "stopping_rule", "settings"):
+        assert f"implementations.{impl}.{key}" in paths, key

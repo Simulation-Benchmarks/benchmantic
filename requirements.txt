@@ -8,3 +8,4 @@ openai
 pyyaml
 rdflib
 semantic-benchmark~=0.6.1
+openpyxl          # review.xlsx (review_table.py)

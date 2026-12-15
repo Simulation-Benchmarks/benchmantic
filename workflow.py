@@ -7,7 +7,7 @@
 workflow.py
 
 The whole check in one command: describe_benchmark.py, then
-show_description.py (review.md), then verify_description.py. Its exit code is
+show_description.py (description.md), then verify_description.py. Its exit code is
 the verification's, so `workflow.py ... && publish` is safe in CI.
 
     python3 workflow.py --config my-benchmark.yaml
@@ -28,6 +28,7 @@ Takes every option of describe_benchmark.py, plus:
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -39,6 +40,7 @@ import describe_benchmark  # noqa: E402
 import verify_description  # noqa: E402
 import show_description  # noqa: E402
 import platform_metadata  # noqa: E402
+import review_table  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -69,6 +71,10 @@ def main(argv: list[str] | None = None) -> None:
 
     print("=== describe_benchmark ===")
     build_args = db_parser.parse_args(remaining)
+    if os.environ.get(review_table.REBUILD_ENV):
+        # a rebuild after the review uses the reviewed answers: never clear them
+        # (a run config may say clear-cache: true)
+        build_args.clear_cache = False
     config.check_required(build_args, describe_benchmark.REQUIRED_FLAGS)
 
     # describe_benchmark rewrites the dataset file: keep its platform
@@ -102,7 +108,7 @@ def main(argv: list[str] | None = None) -> None:
     if not extra_args.skip_show:
         print("\n=== show_description ===")
         # --quiet: describe_benchmark.py already rendered and saved this
-        # exact review.md moments ago (silently, same reason -- see its own
+        # exact description.md moments ago (silently, same reason -- see its own
         # show_argv comment); re-printing the whole Markdown table here too
         # was just the same wall of text a second time. This call still
         # re-renders and re-saves the file (in case --show-output points
@@ -125,15 +131,15 @@ def main(argv: list[str] | None = None) -> None:
             run_config.setdefault("container", getattr(build_args, "container_image", None))
             if previous_platform is None:
                 previous_platform = platform_snapshots.get(dataset_path.resolve())
+            module_dir = (getattr(build_args, "build_stats", None) or {}).get("module_dir")
             platform_metadata.generate(
                 benchmark_path, config=run_config, dataset=dataset_path, previous=previous_platform,
                 software_name=getattr(build_args, "software_name", None) or benchmark_path.parent.name,
+                implementation=Path(module_dir) if module_dir else None,
             )
             if not extra_args.no_platform_ai:
-                module_dir = getattr(build_args, "module_dir", None)
+                module_dir = (getattr(build_args, "build_stats", None) or {}).get("module_dir")
                 implementation = Path(module_dir) if module_dir else None
-                if implementation is not None and getattr(build_args, "implementation_path", None):
-                    implementation = implementation / build_args.implementation_path
                 try:
                     platform_metadata.fill_with_ai(
                         dataset_path, implementation=implementation,
@@ -144,9 +150,27 @@ def main(argv: list[str] | None = None) -> None:
                     )
                 except (RuntimeError, ValueError) as exc:
                     print(f"The LLM could not propose the platform fields ({exc}); they stay placeholders.")
-            # the end of the review: check the LLM's proposals, fill in the rest
-            if not getattr(build_args, "skip_review", False) and sys.stdin.isatty():
-                platform_metadata.run_review(dataset_path)
+
+    # The one review of the run: editable tables (browser or review.xlsx) of everything
+    # the LLM answered and everything still to fill in.
+    stats = getattr(build_args, "build_stats", None) or {}
+    if stats.get("module_dir"):
+        output_dir = benchmark_path.parent
+        title = (platform_metadata.load_run_config(config_path).get("repository") or {}).get("title")
+        review_table.write_run_record(output_dir, argv=argv, stats=stats, benchmark=benchmark_path,
+                                      dataset=dataset_path, title=title,
+                                      threshold=getattr(build_args, "review_confidence_threshold", 0.7) or 0.7)
+        try:
+            xlsx = review_table.write_excel(output_dir)
+        except SystemExit as exc:  # openpyxl missing
+            xlsx = None
+            print(exc)
+        if not os.environ.get(review_table.REBUILD_ENV):
+            print(f"\n=== review ===\nCheck the LLM's answers and fill in what is missing, in one of two ways:\n"
+                  f"  in the browser:  python3 review_table.py open {output_dir}\n"
+                  + (f"  in Excel:        open {xlsx}, then  python3 review_table.py apply {xlsx}\n" if xlsx else "")
+                  + f"Then, for an existing benchmark repository:\n"
+                  f"  python3 prepare_repository.py {output_dir} --repository <its clone> --version <x.y.z>\n")
 
     exit_code = 0
     if not extra_args.skip_check:

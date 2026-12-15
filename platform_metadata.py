@@ -26,8 +26,8 @@ Its fields, and where each comes from, are in metadata/platform_schema.yaml.
     python3 platform_metadata.py ai outputs/dumux/<name>_dataset.jsonld \
         --implementation examples/taylor-couette-flow/container/taylorcouette
 
-    # review the proposals and fill in the rest, in the terminal (workflow.py --platform asks at the end)
-    python3 platform_metadata.py review outputs/dumux/<name>_dataset.jsonld
+    # review everything once, at the end, in the browser (or review.xlsx):
+    python3 review_table.py open outputs/dumux
 
     # the same from a web page: the field list as JSON, and the edited values back
     python3 platform_metadata.py form outputs/dumux/<name>_dataset.jsonld > form.json
@@ -76,7 +76,7 @@ def read_block(path: Path | None) -> dict[str, Any] | None:
 def generate(benchmark: Path, *, config: dict, dataset: Path | None = None,
              previous: dict[str, Any] | Path | None = None, mapping: Path | None = None,
              software_name: str | None = None, schema_path: Path | None = None,
-             quiet: bool = False) -> Path:
+             implementation: Path | None = None, quiet: bool = False) -> Path:
     """Write the platform metadata into the dataset file of `benchmark`.
     `previous`: the block as it was before (or a dataset file holding it),
     when the dataset file itself was just rewritten -- its filled-in fields
@@ -87,7 +87,7 @@ def generate(benchmark: Path, *, config: dict, dataset: Path | None = None,
         sys.exit(f"Error: {dataset} not found -- generate the dataset file first "
                  "(--outputs standard or dataset), or name it with --dataset.")
     src = platform.sources_from_files(benchmark, dataset_path=dataset, mapping_path=mapping,
-                                      config=config, software_dir=software_name)
+                                      config=config, software_dir=software_name, implementation_dir=implementation)
     doc = json.loads(dataset.read_text(encoding="utf-8"))
     existing = read_block(previous) if isinstance(previous, Path) else previous
     if existing is None:
@@ -128,13 +128,18 @@ def implementation_source_text(directory: Path | None, *, max_chars: int = 60_00
              and len(f.relative_to(root).parts) <= max_depth
              and (f.suffix.lower() in SOURCE_SUFFIXES or f.name in SOURCE_NAMES)
              and f.stat().st_size < 200_000]
+    from metadata.environment import _display, environment_files
+
+    env = environment_files(root)  # first: versions and installation are read from these
+    files = env + [f for f in sorted(files, key=lambda f: f.stat().st_size) if f not in env]
     out, used = [], 0
-    for f in sorted(files, key=lambda f: f.stat().st_size):
+    for f in files:
         try:
             text = f.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             continue
-        chunk = f"### {f.relative_to(root)}\n{text}\n"
+        tag = " (environment)" if f in env else ""
+        chunk = f"### {_display(f, root)}{tag}\n{text}\n"
         if used + len(chunk) > max_chars:
             continue
         out.append(chunk)
@@ -177,131 +182,6 @@ def fill_with_ai(dataset: Path, *, implementation: Path | None = None, provider:
     return filled
 
 
-def _ask(prompt: str) -> str | None:
-    try:
-        return input(prompt)
-    except EOFError:
-        return None
-
-
-def _ask_rows(columns: list[str]) -> list[dict] | None:
-    print(f"      one row per line: {' | '.join(columns)}  (empty line: done)")
-    rows = []
-    while True:
-        line = _ask("      > ")
-        if line is None:
-            return None
-        if not line.strip():
-            return rows
-        cells = [c.strip() for c in line.split("|")]
-        rows.append(dict(zip(columns, cells + [""] * (len(columns) - len(cells)))))
-
-
-def review_interactively(block: dict[str, Any], schema: dict[str, Any] | None = None, *,
-                         only_unfilled: bool = True) -> dict[str, Any]:
-    """Ask, field by field, for the values the LLM or the author supplies.
-    Enter keeps a field as it is; '-' empties it again. Returns the answers
-    (as for platform.apply), which are also applied to `block`."""
-    schema = schema or platform.load_schema()
-    fields = [f for f in platform.form(block, schema)["fields"]
-              if f["editable"] and (f["needs_value"] or f["needs_review"] or not only_unfilled)]
-    # the LLM's proposals first, least sure first; then what is still empty
-    fields.sort(key=lambda f: (not f["needs_review"], (f.get("ai") or {}).get("confidence") or 0))
-    if not fields:
-        print("Nothing to fill in or review.")
-        return {}
-    n_ai = sum(f["needs_review"] for f in fields)
-    print(f"\nPlatform metadata: {n_ai} proposal(s) of the LLM to check, "
-          f"{len(fields) - n_ai} field(s) to fill in.\n"
-          "Enter accepts a proposal (or skips an empty field), typing replaces it, "
-          "'-' empties it, Ctrl-D stops.\n")
-    answers: dict[str, Any] = {}
-    accepted: list[str] = []
-
-    def finish() -> dict[str, Any]:
-        for problem in platform.apply(block, answers, schema):
-            print(f"  not saved: {problem}")
-        platform.mark_reviewed(block, accepted, schema)
-        return {**answers, **{p: "accepted" for p in accepted if p not in answers}}
-
-    for f in fields:
-        star = "*" if f["required"] else " "
-        print(f"{star} {f['path']}  -- {f['label']}")
-        if f["needs_review"]:
-            ai = f["ai"]
-            shown = json.dumps(f["value"], ensure_ascii=False) if not isinstance(f["value"], str) else f["value"]
-            print(f"    LLM ({ai.get('confidence', 0):.0%} sure): {shown}")
-            if ai.get("explanation"):
-                print(f"    why: {ai['explanation']}")
-            if f["type"] == "table" or f.get("editable_columns"):
-                v = _ask("    Enter = accept, e = edit, - = empty: ")
-                if v is None:
-                    return finish()
-                v = v.strip()
-                if not v:
-                    accepted.append(f["path"])
-                    continue
-                if v == "-":
-                    answers[f["path"]] = ""
-                    continue
-                # fall through to editing below
-            else:
-                v = _ask("    Enter = accept, or type a new value: ")
-                if v is None:
-                    return finish()
-                v = v.strip()
-                if not v:
-                    accepted.append(f["path"])
-                elif v == "-":
-                    answers[f["path"]] = ""
-                elif f.get("values") and v.isdigit() and 1 <= int(v) <= len(f["values"]):
-                    answers[f["path"]] = f["values"][int(v) - 1]
-                else:
-                    answers[f["path"]] = v
-                continue
-        if f.get("editable_columns"):
-            rows = f["value"] or []
-            changed = []
-            for row in rows:
-                for c in f["editable_columns"]:
-                    if platform.is_placeholder(row.get(c)) or not only_unfilled or f["needs_review"]:
-                        v = _ask(f"    {row.get('name')} · {c.replace('_', ' ')}: ")
-                        if v is None:
-                            return finish()
-                        if v.strip():
-                            row[c] = "" if v.strip() == "-" else v.strip()
-                            changed.append(row)
-            if changed:
-                answers[f["path"]] = rows
-            continue
-        if f["type"] == "table":
-            rows = _ask_rows(f.get("columns") or ["name", "value"])
-            if rows is None:
-                return finish()
-            if rows:
-                answers[f["path"]] = rows
-            continue
-        hint = ""
-        if f.get("values"):
-            hint = "  " + " / ".join(f"{i + 1}={v}" for i, v in enumerate(f["values"]))
-        elif f["type"] == "list":
-            hint = "  (comma-separated)"
-        current = f" [{f['value']}]" if f["value"] is not None else ""
-        v = _ask(f"    value{current}{hint}: ")
-        if v is None:
-            return finish()
-        v = v.strip()
-        if not v:
-            continue
-        if v == "-":
-            answers[f["path"]] = ""
-        elif f.get("values") and v.isdigit() and 1 <= int(v) <= len(f["values"]):
-            answers[f["path"]] = f["values"][int(v) - 1]
-        else:
-            answers[f["path"]] = v
-    return finish()
-
-
 def _load_dataset(path: Path) -> tuple[dict, dict]:
     doc = json.loads(path.read_text(encoding="utf-8"))
     block = platform.read_block(doc)
@@ -313,15 +193,6 @@ def _load_dataset(path: Path) -> tuple[dict, dict]:
 def _save_dataset(path: Path, doc: dict, block: dict) -> None:
     platform.embed(doc, block)
     path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-
-
-def run_review(path: Path, *, all_fields: bool = False, schema_path: Path | None = None) -> None:
-    schema = platform.load_schema(schema_path)
-    doc, block = _load_dataset(path)
-    answers = review_interactively(block, schema, only_unfilled=not all_fields)
-    if answers:
-        _save_dataset(path, doc, block)
-        print(f"Saved {len(answers)} reviewed field(s) to {path}")
 
 
 def run_apply(path: Path, answers_path: Path, *, schema_path: Path | None = None) -> int:
@@ -363,6 +234,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     g.add_argument("--previous", type=Path, default=None, help="A dataset file whose filled-in platform fields to keep (default: the one written into).")
     g.add_argument("--mapping", type=Path, default=None, help="Default: <name>_mapping.json next to the benchmark file, if any.")
     g.add_argument("--software-name", default=None, help="Key of this implementation (default: software-name or software in the config).")
+    g.add_argument("--implementation", type=Path, default=None, help="The implementation's folder: the software version is read from its environment files.")
 
     i = sub.add_parser("ai", help="Let the LLM propose the placeholder fields (reviewed afterwards).")
     i.add_argument("dataset_file", type=Path)
@@ -371,10 +243,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
     i.add_argument("--model", default=None)
     i.add_argument("--software-name", default=None, help="The implementation the code belongs to (default: all).")
     i.add_argument("--verbose", action="store_true")
-
-    r = sub.add_parser("review", help="Fill in the ‹placeholder› fields in the terminal.")
-    r.add_argument("dataset_file", type=Path)
-    r.add_argument("--all", action="store_true", help="Ask for every editable field, not only unfilled ones.")
 
     f = sub.add_parser("form", help="Print the fields as JSON, for a web form.")
     f.add_argument("dataset_file", type=Path)
@@ -395,15 +263,12 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "generate":
         generate(args.benchmark, config=load_run_config(args.config), dataset=args.dataset,
                  previous=args.previous, mapping=args.mapping, software_name=args.software_name,
-                 schema_path=args.schema)
+                 schema_path=args.schema, implementation=args.implementation)
         sys.exit(0)
     if args.command == "ai":
         fill_with_ai(args.dataset_file, implementation=args.implementation, provider=args.provider,
                      model=args.model, software_name=args.software_name, schema_path=args.schema,
                      verbose=args.verbose)
-        sys.exit(0)
-    if args.command == "review":
-        run_review(args.dataset_file, all_fields=args.all, schema_path=args.schema)
         sys.exit(0)
     if args.command == "form":
         _, block = _load_dataset(args.dataset_file)

@@ -48,8 +48,8 @@ from metadata.parameters import build_parameter_fields
 from metadata import mardi
 import software
 from metadata.mapping import (
-    InputMapping, ParameterMapping, check_against_configurations, check_expression, identity_expression,
-    neutral_name, render, template_consistency,
+    InputMapping, ParameterMapping, check_against_configurations, identity_expression,
+    neutral_name, template_consistency,
 )
 from metadata.reference import discover_reference, fetch_reference, load_reference
 from ai.mapping import infer_parameter_mapping
@@ -339,27 +339,6 @@ def clean_description(text: str | None) -> str:
 SEMANTIC_LINKS_CACHE = ".semantic_links_cache.json"
 
 
-def _confirm_mardi_candidates(candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Show the MaRDI matches and let the user pick one (Enter = first) or 'n' for none."""
-    print("\nMaRDI portal matches for this benchmark's research problem / mathematical model:")
-    for i, c in enumerate(candidates, 1):
-        p, m = c["problem"], c["model"]
-        print(f"  [{i}] research problem:    {p['label']}  ({p['url']})")
-        if p.get("description"):
-            print(f"      {p['description']}")
-        print(f"      mathematical model:  {m['label']}  ({m['url']})" if m
-              else "      mathematical model:  (none linked on MaRDI -- placeholder kept)")
-    while True:
-        choice = input("Use which? [Enter = 1, number, n = none / keep local ids]: ").strip().lower()
-        if choice == "":
-            return candidates[0]
-        if choice in ("n", "no", "none"):
-            return None
-        if choice.isdigit() and 1 <= int(choice) <= len(candidates):
-            return candidates[int(choice) - 1]
-        print("Not a valid choice.")
-
-
 def lookup_semantic_links(
     manifest: dict[str, Any], args: argparse.Namespace, module_dir: Path, benchmark_description: str,
 ) -> dict[str, Any] | None:
@@ -367,9 +346,8 @@ def lookup_semantic_links(
 
     Uses the module's .semantic_links_cache.json if present (and not
     --clear-cache), so the question is only asked once per benchmark.
-    A single match is used directly (and reported); with several, an
-    interactive run asks the user to pick one, while --skip-review (or no
-    terminal) keeps the placeholders. Returns the chosen candidate, or None.
+    The best match is used (and reported); the others are cached with it
+    for the review (review_table.py). Returns the chosen candidate, or None.
     """
     cache_file = module_dir / SEMANTIC_LINKS_CACHE
     if getattr(args, "clear_cache", False) and cache_file.exists():
@@ -396,23 +374,18 @@ def lookup_semantic_links(
         print(f"note: no research problem found on the MaRDI portal for {terms}; using placeholders.")
         return None
 
-    interactive = not getattr(args, "skip_review", False) and sys.stdin.isatty()
-    if len(candidates) == 1:
-        # A single type-filtered match: use it without asking, but say so
-        # (it's cached -- --clear-cache or the id flags undo it).
-        chosen = candidates[0]
-        model = chosen["model"]
-        print(f"MaRDI: research problem = {chosen['problem']['label']!r} ({chosen['problem']['url']})"
-              + (f", mathematical model = {model['label']!r} ({model['url']})" if model else "")
-              + f" -- saved to {SEMANTIC_LINKS_CACHE}")
-    elif interactive:
-        chosen = _confirm_mardi_candidates(candidates)
-    else:
-        print(f"note: {len(candidates)} possible MaRDI research problems for {terms} -- not choosing one "
-              "without review; run without --skip-review to pick, or pass --research-problem-id.")
-        return None  # not cached, so an interactive run still asks
+    # The best match is used; the others are kept with it, and the review
+    # (review_table.py) shows them, so the choice is made in the one review.
+    chosen = dict(candidates[0])
+    if len(candidates) > 1:
+        chosen["alternatives"] = [{"problem": c["problem"], "model": c["model"]} for c in candidates[1:]]
+    model = chosen["model"]
+    print(f"MaRDI: research problem = {chosen['problem']['label']!r} ({chosen['problem']['url']})"
+          + (f", mathematical model = {model['label']!r} ({model['url']})" if model else "")
+          + (f" -- best of {len(candidates)} matches, change it in the review" if len(candidates) > 1 else "")
+          + f" -- saved to {SEMANTIC_LINKS_CACHE}")
 
-    cache_file.write_text(json.dumps(chosen or {"declined": True}, indent=2), encoding="utf-8")
+    cache_file.write_text(json.dumps(chosen, indent=2), encoding="utf-8")
     return chosen
 
 
@@ -1144,7 +1117,7 @@ def _resolve_outputs_selection(args: argparse.Namespace, module_dir: Path) -> di
             "description": f"{name_guess}_benchmark.jsonld",
             "dataset": f"{name_guess}_dataset.jsonld",
             "snakefile": "Snakefile",
-            "review": "review.md",
+            "review": "description.md",
         }
         while True:
             selection = tui.output_picker(current, filenames) if (tui is not None and tui.available()) else None
@@ -1396,7 +1369,7 @@ def add_build_arguments(ap: argparse.ArgumentParser, *, module_dir_optional: boo
     run.add_argument("--skip-review", action="store_true",
                      help="Accept the LLM's answers without the review step (for CI and other runs without a terminal).")
     run.add_argument("--review-confidence-threshold", type=float, default=review.DEFAULT_CONFIDENCE_THRESHOLD,
-                     help=f"Flag answers less sure than this for review (default: {review.DEFAULT_CONFIDENCE_THRESHOLD}).")
+                     help=f"The review marks answers less sure than this with ⚠ (default: {review.DEFAULT_CONFIDENCE_THRESHOLD}).")
     run.add_argument("--outputs", type=str, default=None,
                      help="Which files to write: standard (all, the default), snakefile (no dataset), "
                           "snakefile-only (only a Snakefile, no LLM), dataset (no Snakefile), description-only, "
@@ -1986,6 +1959,11 @@ def _build_impl(args: argparse.Namespace) -> dict[str, Any]:
         "rocrate_validation_passed": rocrate_passed,
         "outputs": outputs_selection,
         "mapping_notes": mapping_notes,
+        # for review_table.py: where the reviewed answers live, and the
+        # selection to rebuild with after the review
+        "module_dir": str(Path(module_dir).resolve()),
+        "scenario_params": ",".join(f"{c.section}.{c.key}" if c.section else c.key
+                                    for c in selected_candidates),
     }
 
 
@@ -2092,8 +2070,6 @@ def _map_to_reference(args, module_dir: Path, adapter, candidates, reference, be
         ))
 
     _flag_unit_mismatches(result, semantic_by_key, reference)
-    if not args.skip_review and sys.stdin.isatty():
-        result = _review_mapping_screen(result, reference, args) or _review_mapping(result, reference)
     for m in result:
         items[f"{m.section}\u001f{m.key}"] = {"ini": [m.section, m.key], "expression": m.expression,
                                                "confidence": m.confidence, "explanation": m.explanation}
@@ -2145,74 +2121,6 @@ def _flag_unit_mismatches(inputs: list, semantic_by_key: dict, reference) -> Non
             note = (f"unit check: this input is in {_unit_id(sem.get('unit'))}, the benchmark parameter "
                     f"{fields.group(1)} in {_unit_id(ref_unit)} -- a conversion may be needed.")
             m.explanation = f"{m.explanation} {note}".strip() if note not in (m.explanation or "") else m.explanation
-
-
-def _review_mapping_screen(inputs: list, reference, args) -> list | None:
-    """The mapping review in the same curses UI as the semantic review
-    (ai.tui.mapping_review_queue). None if curses isn't usable or the
-    reviewer quit to plain text -- the caller then uses _review_mapping()."""
-    try:
-        from ai import tui
-    except ImportError:
-        return None
-    if not tui.available():
-        return None
-    example = reference.configurations[0] if reference.configurations else {"id": "-", "values": {}}
-    names = set(reference.parameters)
-    items = [{"display": m.display, "expression": m.expression, "template_value": m.template_value,
-              "confidence": m.confidence, "explanation": m.explanation} for m in inputs]
-    done = tui.mapping_review_queue(
-        items, getattr(args, "review_confidence_threshold", 0.7), example["id"],
-        render_example=lambda expr: render(expr, example["values"]),
-        check_expression=lambda expr: check_expression(expr, names),
-    )
-    if not done:
-        if getattr(tui, "LAST_ERROR", None):
-            print(f"note: the review screen couldn't open ({tui.LAST_ERROR}); using the plain-text review.")
-        return None
-    for m, it in zip(inputs, items):
-        m.expression, m.confidence, m.explanation = it["expression"], it["confidence"], it["explanation"]
-    return inputs
-
-
-def _review_mapping(inputs: list, reference) -> list:
-    """Plain-text review of the input mapping: Enter accepts, a row number
-    edits that input's expression."""
-    example = reference.configurations[0] if reference.configurations else {"id": "-", "values": {}}
-    names = set(reference.parameters)
-    while True:
-        print(f"\n=== Input mapping (example values: configuration {example['id']}) ===")
-        for i, m in enumerate(inputs):
-            if m.expression:
-                try:
-                    shown = render(m.expression, example["values"])
-                except Exception as exc:  # noqa: BLE001
-                    shown = f"error: {exc}"
-                rhs = f"{m.expression}   -> {shown}"
-            else:
-                rhs = "(not mapped -- keeps its own value)"
-            conf = f"  [{m.confidence:.2f}]" if m.confidence is not None else ""
-            print(f"  {i:2d} {m.display}{conf}\n       = {rhs}")
-        print(f"\nBenchmark parameters: {', '.join(sorted(names))}")
-        choice = input("Enter = accept, number = edit that input's expression: ").strip()
-        if choice == "":
-            return inputs
-        if not choice.isdigit() or not 0 <= int(choice) < len(inputs):
-            print("Not a valid row number.")
-            continue
-        m = inputs[int(choice)]
-        new = input(f"New expression for {m.display} (e.g. {{cells_radial // 2}}; 'null' = not mapped; "
-                    "Enter = keep): ").strip()
-        if not new:
-            continue
-        if new.lower() in ("null", "none"):
-            m.expression, m.explanation, m.confidence = None, "set to not mapped by the reviewer", 1.0
-            continue
-        problem = check_expression(new, names)
-        if problem:
-            print(f"Not accepted: {problem}")
-            continue
-        m.expression, m.explanation, m.confidence = new, "set by the reviewer", 1.0
 
 
 def _build_mapping(args, adapter, reference, fields: dict[str, Any], raw_candidates, mapped_inputs):
@@ -2632,11 +2540,9 @@ def _infer_and_review(
     # edits -- is what actually gets cached and built into the graph
     # below. See ai.review.review_or_skip_combined()'s docstring for how
     # this picks between a curses queue and the plain-text fallback.
-    final_metadata, final_metric_metadata, param_corrections, metric_corrections = review.review_or_skip_combined(
-        final_metadata, final_metric_metadata, args.skip_review, args.review_confidence_threshold,
-    )
-    corrections_store.append_corrections(param_corrections)
-    corrections_store.append_corrections(metric_corrections)
+    # (No review here: everything is reviewed once, at the end, in the
+    # editable review tables -- review_table.py -- whose edits go into these
+    # same cache files.)
 
     # Cache the FINAL metadata (post-review) for both kinds, so a future
     # run of this same module reuses the reviewed values without asking

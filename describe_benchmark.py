@@ -14,7 +14,7 @@ outputs/<software-name>/:
     <name>_dataset.jsonld     authors, license, software dependencies
     <name>_mapping.json       the benchmark's parameters -> the software's inputs
     Snakefile                 runs one configuration in the container
-    review.md                 everything above as Markdown tables
+    description.md            everything above as Markdown tables (read only)
 
 --outputs picks which of these (snakefile-only: just the Snakefile, no LLM).
 Every option also works as a key of a run config (--config). Without
@@ -231,12 +231,13 @@ def run(args: argparse.Namespace) -> tuple[Path | None, Path | None, Path | None
     # what you type) actually show up. (`needs_interactive` was already
     # computed above, before the intro banner.)
     if needs_interactive and not (args.verbose or args.debug):
-        print("   (interactive parameter selection and/or metadata review is enabled -- showing this step live)")
+        print("   (interactive parameter selection is enabled -- showing this step live)")
     stats = run_step(
         "Generating semantic description", args.verbose or args.debug or needs_interactive,
         builder.build, builder_args,
     )
     stats = stats or {}
+    args.build_stats = stats  # for workflow.py / review_table.py: where the answers live, the selection
     # The mapping check results matter even in a quiet run (e.g. a
     # benchmark parameter this implementation ignores) -- the builder's own
     # output is only shown live in verbose/interactive runs.
@@ -261,7 +262,7 @@ def run(args: argparse.Namespace) -> tuple[Path | None, Path | None, Path | None
         # to `staged_benchmark` (see its _generate_snakefile_only()) -- it's
         # used directly as snakefile.generator's input below and is NEVER
         # moved/renamed into output_dir as a "<name>_benchmark.jsonld"; no
-        # dataset sidecar or review.md is produced either. See run()'s
+        # dataset sidecar or description.md is produced either. See run()'s
         # docstring for why benchmark_path/dataset_path come back None.
         print(
             "\nSnakefile-only mode: skipping semantic inference (no Groq/OpenAI call), the "
@@ -371,9 +372,9 @@ def run(args: argparse.Namespace) -> tuple[Path | None, Path | None, Path | None
     # one was generated above; gracefully omits those sections if not, so
     # a run without the dataset sidecar still gets a review report, just
     # covering the benchmark's own parameters and metrics.
-    review_path: Path | None = output_dir / "review.md"
+    review_path: Path | None = output_dir / "description.md"
     # --quiet unconditionally (not just when non-verbose): the full
-    # Markdown table is about to be saved to review.md and then listed
+    # Markdown table is about to be saved to description.md and then listed
     # again in the "Generated files" summary this run prints at the end,
     # so dumping the whole thing to the terminal here too -- on top of
     # workflow.py's own separate show_description step potentially doing
