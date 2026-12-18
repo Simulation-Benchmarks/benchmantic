@@ -309,6 +309,68 @@ choices, value, whether it may be edited and still needs a value), and
 `apply <dataset file> answers.json` writes back `{"benchmark.vv_type":
 "verification", ...}`, rejecting what does not fit the schema.
 
+Well-known problems are documented elsewhere, so after the LLM,
+`workflow.py --platform` also looks two things up (`--no-platform-lookup` to
+skip; [`metadata/lookup.py`](metadata/lookup.py)):
+
+* **the geometry picture**, from the best source that has one:
+  1. the **benchmark repository**: a picture its README or documentation shows
+     (or one in `docs/`, `figures/`, ...) that looks like a sketch of the
+     set-up -- not logos, badges or result plots. A local checkout is read
+     (`--repository`, or the one the implementation is in), else the
+     repository on GitHub. Its license is the repository's.
+  2. the **cited paper** (the DOI in the code's doc comment, or `--doi`): a
+     figure of the set-up, cut out of an open-access copy, **only if that copy
+     is under an open license** (CC BY, CC BY-SA, CC0; never NC/ND or a
+     publisher's own license). Crossref gives the license and the citation,
+     Unpaywall the open copy: set `UNPAYWALL_EMAIL` to your e-mail. Needs
+     PyMuPDF (`pip install pymupdf`).
+  3. **a drawing made from the metadata**: the LLM writes a small drawing
+     description -- shapes, dimensions, labels, in the benchmark's own units --
+     from the description, `domain_quantities` and the code that builds the
+     mesh (`params.input`, `.geo`, `blockMeshDict`, ...); benchmantic checks it
+     (every label must be something the metadata names, every labelled length
+     must match the metadata's value within 2 %) and draws the SVG itself
+     ([`metadata/drawing.py`](metadata/drawing.py)). Not an image from a
+     generative model. The description is kept in `geometry_drawing`: edit it
+     in the review and redraw with `lookup --sources drawing --refresh`.
+     A drawing counts here only if at least one labelled length was checked
+     against a value of the metadata; otherwise its scale is a guess, so
+     Wikipedia is tried first and the drawing is used only if that finds nothing.
+  4. **Wikipedia**: the problem's article (from the title and the other
+     names) and a free picture on Wikimedia Commons it shows. Only files on
+     Commons, never logos or portraits; CC BY / BY-SA / CC0, and public domain
+     only where it holds worldwide (not "PD-US", which may not hold in Germany).
+
+  The chosen picture is **copied** next to the dataset file as
+  `<name>_geometry.<ext>` (`geometry_figure`), with where it is from, its
+  author, license and source page. `prepare_repository.py` puts it next to
+  the general metadata (with a REUSE `.license` file) and lists it in every
+  run profile's `metadata-files`, so each result's RO-Crate carries it and the
+  dashboard shows it from there, with its credit -- nothing links to the
+  source at view time. The caption is the picture's description, if empty.
+* **the tags' terms**: every tag (verification/validation, research field,
+  governing equations, regime, study type) and repository keyword is matched
+  to a term of the [TIB Terminology Service](https://terminology.tib.eu)
+  (vocabularies per kind of tag, best first: DFG subject areas for the
+  research field, MaRDI's MathModDB for equations, PhySH and SWEET for
+  regimes, ...). Its term, vocabulary, link and IRI go into the tag's row of
+  `tag_meanings`, and its definition becomes the meaning if that is empty. A
+  tag with no close term gets no link rather than a wrong one.
+
+```bash
+export UNPAYWALL_EMAIL=you@example.org        # for the cited paper's open copy
+python3 platform_metadata.py lookup outputs/dumux/<name>_dataset.jsonld --repository ../rotating-cylinders
+#   only some sources:           --sources paper,wikimedia     another paper: --doi 10.xxxx/yyyy
+#   another article or picture:  --wikipedia "Taylor–Couette flow"  --image "File:<name>.svg"
+#   replace earlier lookups:     --refresh      only one part: --no-geometry / --no-tags
+```
+
+Only empty fields are filled (`--refresh` also replaces earlier lookups, never
+what you confirmed; a drawing of your own named in `geometry_figure` is never replaced). What was found is marked "⚠ check (…)" in the review until
+you confirm it, and remembered under `_lookup`. Without a network connection
+the lookup says so and leaves the fields as they are.
+
 The software version, when the run config does not give it, is read from the
 implementation's environment files without the LLM (`metadata/environment.py`:
 Dockerfile, conda environment, requirements, `dune.module`, build scripts --

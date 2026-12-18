@@ -36,7 +36,7 @@ def run(tmp_path, monkeypatch):
     import workflow
     with pytest.raises(SystemExit) as exc:
         workflow.main(["--config", str(example / "benchmantic.yaml"), "--no-mardi-lookup", "--platform",
-                       "--no-platform-ai", "--skip-check"])
+                       "--no-platform-ai", "--no-platform-lookup", "--skip-check"])
     assert exc.value.code in (0, None)
     return tmp_path / "outputs" / "dumux", example / "container" / "taylorcouette"
 

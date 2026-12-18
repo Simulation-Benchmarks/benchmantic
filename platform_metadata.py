@@ -26,6 +26,17 @@ Its fields, and where each comes from, are in metadata/platform_schema.yaml.
     python3 platform_metadata.py ai outputs/dumux/<name>_dataset.jsonld \
         --implementation examples/taylor-couette-flow/container/taylorcouette
 
+    # look up the geometry picture -- the benchmark repository's docs, then the cited
+    # paper if openly licensed, then Wikipedia -- and the tags' terms (TIB Terminology
+    # Service); workflow.py --platform does this too. The picture is kept next to the
+    # dataset file as <name>_geometry.<ext>.
+    export UNPAYWALL_EMAIL=you@uni-stuttgart.de   # to look for open copies of the cited paper
+    python3 platform_metadata.py lookup outputs/dumux/<name>_dataset.jsonld --repository ../rotating-cylinders
+    #   only some sources:           --sources paper,wikimedia        another paper: --doi 10.xxxx/yyy
+    #   redraw after editing geometry_drawing in the review:  --sources drawing --refresh
+    #   another article or picture:  --wikipedia "Taylor–Couette flow"  --image "File:<name>.svg"
+    #   replace earlier lookups:     --refresh      only one part: --no-geometry / --no-tags
+
     # review everything once, at the end, in the browser (or review.xlsx):
     python3 review_table.py open outputs/dumux
 
@@ -182,6 +193,40 @@ def fill_with_ai(dataset: Path, *, implementation: Path | None = None, provider:
     return filled
 
 
+def run_lookup(dataset: Path, *, geometry: bool = True, tags: bool = True, lang: str = "en",
+               article: str | None = None, image: str | None = None, refresh: bool = False,
+               repository: Path | None = None, implementation: Path | None = None, doi: str | None = None,
+               email: str | None = None, sources: tuple[str, ...] | None = None,
+               provider: str | None = None, model: str | None = None, draw: bool = True,
+               quiet: bool = False) -> list[str]:
+    """Find the geometry picture (the benchmark repository, the cited paper if
+    openly licensed, Wikipedia) and the tags' terms (TIB Terminology Service);
+    keep the picture next to the dataset file and write the fields into it
+    (not yet reviewed). Returns the paths filled."""
+    from metadata import lookup
+
+    doc, block = _load_dataset(dataset)
+    log = (lambda _msg: None) if quiet else print
+    if not quiet:
+        print("Looking up the geometry picture and the tags' terms ...")
+    def ask_llm(bench, *, docs="", code=""):
+        from ai import drawing_inference, inference
+        return drawing_inference.propose(bench, docs=docs, code=code,
+                                         provider=inference.choose_provider(provider), model=model)
+    drawer = ask_llm if draw and geometry else None
+    stem = dataset.name.removesuffix("_dataset.jsonld").removesuffix("_metadata.jsonld").removesuffix(".jsonld")
+    written = lookup.run(block, geometry=geometry, tags=tags, lang=lang, article=article, image=image,
+                         refresh=refresh, out_dir=dataset.parent, stem=stem,
+                         sources=tuple(sources or lookup.SOURCES), repository=repository,
+                         implementation=implementation, doi=doi, email=email, drawer=drawer, log=log)
+    if written:
+        _save_dataset(dataset, doc, block)
+    if not quiet:
+        print(f"  filled {len(written)} field(s)" + (f": {', '.join(w.split('.', 1)[1] for w in written)}" if written else "")
+              + ("; check them in the review" if written else ""))
+    return written
+
+
 def _load_dataset(path: Path) -> tuple[dict, dict]:
     doc = json.loads(path.read_text(encoding="utf-8"))
     block = platform.read_block(doc)
@@ -244,6 +289,23 @@ def build_arg_parser() -> argparse.ArgumentParser:
     i.add_argument("--software-name", default=None, help="The implementation the code belongs to (default: all).")
     i.add_argument("--verbose", action="store_true")
 
+    lk = sub.add_parser("lookup", help="Look up the geometry picture (Wikipedia) and the tags' terms (TIB Terminology Service).")
+    lk.add_argument("dataset_file", type=Path)
+    lk.add_argument("--repository", type=Path, default=None, help="A checkout of the benchmark repository, to look in its README and docs (default: the checkout the implementation is in, else the repository on GitHub).")
+    lk.add_argument("--implementation", type=Path, default=None, help="The implementation's folder (its docs are looked at too).")
+    lk.add_argument("--doi", default=None, help="The paper to take a figure from (default: the one the code cites).")
+    lk.add_argument("--email", default=None, help="Your e-mail for Unpaywall, which finds open copies of papers (default: $UNPAYWALL_EMAIL).")
+    lk.add_argument("--sources", default=None, help="Where to look, in order (default: repository,paper,wikimedia).")
+    lk.add_argument("--no-llm", action="store_true", help="Do not ask the LLM to describe a drawing (a description already in geometry_drawing is still drawn).")
+    lk.add_argument("--provider", default=None, help="LLM provider for the drawing (as for `ai`).")
+    lk.add_argument("--model", default=None, help="LLM model for the drawing.")
+    lk.add_argument("--wikipedia", default=None, help="The Wikipedia article (title or link) to take the picture from.")
+    lk.add_argument("--image", default=None, help="Use this Wikimedia Commons file, e.g. \"File:Taylor-Couette.svg\".")
+    lk.add_argument("--lang", default="en", help="Wikipedia language (default: en).")
+    lk.add_argument("--refresh", action="store_true", help="Replace what was looked up before (never what a person confirmed).")
+    lk.add_argument("--no-geometry", action="store_true", help="Do not look up the geometry picture.")
+    lk.add_argument("--no-tags", action="store_true", help="Do not look up the tags' terms.")
+
     f = sub.add_parser("form", help="Print the fields as JSON, for a web form.")
     f.add_argument("dataset_file", type=Path)
 
@@ -269,6 +331,13 @@ def main(argv: list[str] | None = None) -> None:
         fill_with_ai(args.dataset_file, implementation=args.implementation, provider=args.provider,
                      model=args.model, software_name=args.software_name, schema_path=args.schema,
                      verbose=args.verbose)
+        sys.exit(0)
+    if args.command == "lookup":
+        run_lookup(args.dataset_file, geometry=not args.no_geometry, tags=not args.no_tags, lang=args.lang,
+                   article=args.wikipedia, image=args.image, refresh=args.refresh, repository=args.repository,
+                   implementation=args.implementation, doi=args.doi, email=args.email,
+                   sources=tuple(x.strip() for x in args.sources.split(",")) if args.sources else None,
+                   provider=args.provider, model=args.model, draw=not args.no_llm)
         sys.exit(0)
     if args.command == "form":
         _, block = _load_dataset(args.dataset_file)

@@ -226,6 +226,7 @@ EXTRACTORS: dict[str, Callable[[Sources], Any]] = {
     "summary_from_description": lambda s: (_clean_doxygen(s.root.get("description") or "").split("\n\n")[0] or None),
     "research_problem": lambda s: _labelled_ref(s.node(s.bench.get("investigates"))),
     "mathematical_model": lambda s: _labelled_ref(s.node(s.bench.get("uses"))),
+    "publication": lambda s: _labelled_ref(s.node(s.bench.get("describedAsDocumentedBy"))),
     "constant_parameters": lambda s: _parameter_table(s)[0],
     "varying_parameters": lambda s: _parameter_table(s)[1],
     "configurations": lambda s: [
@@ -355,8 +356,8 @@ def _build_layer(fields: list[dict], src: Sources, old: dict[str, Any]) -> tuple
     layer["_sources"] = sources
     if found:
         layer["_found"] = found
-    for meta in ("_ai", "_reviewed"):  # the LLM's notes and what a person confirmed
-        kept = {k: v for k, v in (old.get(meta) or {}).items() if k in layer} if meta == "_ai" else \
+    for meta in ("_ai", "_lookup", "_reviewed"):  # the LLM's notes, what was looked up, what a person confirmed
+        kept = {k: v for k, v in (old.get(meta) or {}).items() if k in layer} if meta != "_reviewed" else \
             [k for k in (old.get(meta) or []) if k in layer]
         if kept:
             layer[meta] = kept
@@ -480,13 +481,15 @@ def check(block: dict[str, Any], schema: dict[str, Any] | None = None, *,
         if not isinstance(layer, dict):
             out.append(("error", f"{where}: missing"))
             return
-        known = {f["key"] for f in fields} | {"_sources", "_ai", "_reviewed", "_found"}
+        known = {f["key"] for f in fields} | {"_sources", "_ai", "_lookup", "_reviewed", "_found"}
         for extra in sorted(set(layer) - known):
             out.append(("warning", f"{where}.{extra}: not in the schema"))
         for spec in fields:
             key = f"{where}.{spec['key']}"
             if spec["key"] not in layer:
-                out.append(("error", f"{key}: missing"))
+                # an optional field added to the schema after the file was written
+                out.append(("error" if spec.get("required") else "warning",
+                            f"{key}: missing" + ("" if spec.get("required") else " (new in the schema; run generate)")))
                 continue
             value = layer[spec["key"]]
             if is_placeholder(value):
@@ -536,7 +539,7 @@ def check(block: dict[str, Any], schema: dict[str, Any] | None = None, *,
 # filling in: the same field list for the terminal review and a web form
 
 
-EDITABLE_SOURCES = {"llm", "human"}
+EDITABLE_SOURCES = {"llm", "human", "lookup"}
 
 
 def _layers(block: dict[str, Any], schema: dict[str, Any]):
@@ -578,7 +581,10 @@ def form(block: dict[str, Any], schema: dict[str, Any] | None = None) -> dict[st
             ai = (layer.get("_ai") or {}).get(spec["key"])
             if ai:
                 entry["ai"] = ai  # {confidence, explanation}
-            entry["needs_review"] = bool(ai) and spec["key"] not in (layer.get("_reviewed") or [])
+            found = (layer.get("_lookup") or {}).get(spec["key"])
+            if found:
+                entry["lookup"] = found  # {source, file / title, ...}
+            entry["needs_review"] = bool(ai or found) and spec["key"] not in (layer.get("_reviewed") or [])
             for opt in ("help", "values", "columns"):
                 if spec.get(opt):
                     entry[opt] = spec[opt]
@@ -658,6 +664,15 @@ def apply(block: dict[str, Any], answers: dict[str, Any],
             value = [v.strip() for v in value.split(",") if v.strip()]
         if t == "enum" and value not in spec.get("values", []):
             problems.append(f"{path}: {value!r} is not one of {spec.get('values')}")
+            continue
+        if t == "object" and isinstance(value, str):  # edited as JSON text in the review
+            try:
+                value = json.loads(value)
+            except ValueError as exc:
+                problems.append(f"{path}: not valid JSON ({exc})")
+                continue
+        if t == "object" and not isinstance(value, dict):
+            problems.append(f"{path}: expected an object")
             continue
         if t == "table" and not (isinstance(value, list) and all(isinstance(r, dict) for r in value)):
             problems.append(f"{path}: expected a list of rows (objects)")

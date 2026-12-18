@@ -16,6 +16,9 @@
 #         config          read from the run config             (refreshed)
 #         llm             proposed by the LLM from the code    (kept once filled)
 #         human           written by the benchmark author      (kept once filled)
+#         lookup          looked up in an outside source by    (kept once filled)
+#                         `platform_metadata.py lookup`: Wikipedia / Wikimedia
+#                         Commons, the TIB Terminology Service (metadata/lookup.py)
 #         run             written by CI                        (not in this file)
 #
 # `help` says what to write in a field; review.md and the web form show it, and
@@ -56,8 +59,8 @@ layers:
        help: "The spatial dimension of the model: 1D, 2D or 3D."}
     - {key: study_type,          label: Study type,                    type: list,   source: llm,
        help: "What the comparison looks at, comma-separated. Example: Mesh convergence"}
-    - {key: tag_meanings,        label: Meaning of the tags,           type: table,  source: llm,  columns: [tag, meaning, link],
-       help: "One row per tag above (verification/validation, research field, governing equations, regime, dimension, study type): the term, one sentence explaining it, and a link to a terminology service such as terminology.tib.eu if one is known. Example: Laminar | Smooth, layered flow without turbulence, typical of low Reynolds numbers | "}
+    - {key: tag_meanings,        label: Meaning of the tags,           type: table,  source: llm,  columns: [tag, meaning, term, vocabulary, link, iri],
+       help: "One row per tag above (verification/validation, research field, governing equations, regime, study type, keywords): the term and one sentence explaining it. Leave term, vocabulary, link and iri empty: `platform_metadata.py lookup` fills them with the matching term of the TIB Terminology Service (terminology.tib.eu). Example: Laminar | Smooth, layered flow without turbulence, typical of low Reynolds numbers"}
     - {key: keywords,            label: Keywords,                      type: list,   source: config,      from: repository.keywords}
     - {key: research_problem,    label: Research problem (MaRDI),      type: ref,    source: description, from: research_problem}
     - {key: mathematical_model,  label: Mathematical model (MaRDI),    type: ref,    source: description, from: mathematical_model}
@@ -67,8 +70,27 @@ layers:
        help: "The reference solution in LaTeX, without $ signs. Example: u_\\theta = A r + B/r"}
     - {key: domain,              label: Domain,                        type: text,   source: human,
        help: "The computational domain in one sentence. Example: Annulus between r = 1 m and r = 2 m"}
-    - {key: geometry_figure,     label: Geometry figure (file in the crate), type: file, source: human, ai: false,
-       help: "Path of a picture of the geometry in the benchmark repository. Example: docs/geometry.svg"}
+    - {key: publication,         label: Cited paper,                   type: ref,    source: description, from: publication, ai: false}
+    - {key: wikipedia_article,   label: Wikipedia article,             type: url,    source: lookup, ai: false,
+       help: "The Wikipedia article about the problem. Found by `platform_metadata.py lookup` from the title and the other names. Example: https://en.wikipedia.org/wiki/Taylor%E2%80%93Couette_flow"}
+    - {key: geometry_figure,     label: Geometry picture (file),       type: file,   source: human, ai: false,
+       help: "File name of the geometry picture next to the general metadata file (benchmark/<version>/); it goes into each result's RO-Crate. `platform_metadata.py lookup` keeps a copy of the picture it finds there; for a drawing of your own, put it there and write its name (and clear the fields below). Example: rotating_cylinders_geometry.svg"}
+    - {key: geometry_image_source, label: "Geometry picture: from",    type: enum,   source: lookup, ai: false, values: [repository, paper, drawing, wikimedia],
+       help: "Where the picture comes from: the benchmark repository, the cited paper (openly licensed only), a drawing benchmantic made from the metadata, or Wikimedia Commons. Found by `platform_metadata.py lookup`, in that order."}
+    - {key: geometry_drawing,    label: "Geometry drawing (description)", type: object, source: llm, ai: false,
+       help: "The description the geometry drawing is made from (shapes, dimensions, labels, in the benchmark's units; see metadata/drawing.py). Written by the LLM from the metadata and the mesh code, checked against them. Edit it here, then redraw: platform_metadata.py lookup <dataset> --sources drawing --refresh"}
+    - {key: geometry_image_credit, label: "Geometry picture: what it is", type: text, source: lookup, ai: false,
+       help: "The picture named for the credit line. Example: Fig. 2 in Smith et al. (2020), Title, Journal"}
+    - {key: geometry_image,      label: "Geometry picture: original",  type: url,    source: lookup, ai: false,
+       help: "Web address of the original picture (the copy is the file above). Choose a Wikimedia Commons picture yourself with --image File:<name>."}
+    - {key: geometry_image_page, label: "Geometry picture: source page", type: url, source: lookup, ai: false,
+       help: "The page the credit links to: the file in the repository, the paper, or the file page on Wikimedia Commons. Example: https://commons.wikimedia.org/wiki/File:Taylor-Couette.svg"}
+    - {key: geometry_image_author, label: "Geometry picture: author",    type: text,   source: lookup, ai: false,
+       help: "Who made the picture (the paper's authors, the Commons author; empty for the repository's own)."}
+    - {key: geometry_image_license, label: "Geometry picture: license",  type: text,   source: lookup, ai: false,
+       help: "The picture's license. Example: CC BY-SA 4.0"}
+    - {key: geometry_image_license_url, label: "Geometry picture: license link", type: url, source: lookup, ai: false,
+       help: "Link to the license text. Example: https://creativecommons.org/licenses/by-sa/4.0"}
     - {key: geometry_caption,    label: Geometry caption,              type: text,   source: human,
        help: "One sentence under the geometry figure. Example: Computational domain: 2D annular cross-section"}
     - {key: domain_quantities,   label: Main dimensions,               type: table,  source: llm,  columns: [name, value, unit],

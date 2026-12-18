@@ -99,6 +99,18 @@ def _check(confidence: Any, threshold: float, reviewed: bool = False) -> str:
     return f"⚠ {c:.0%}" if c < threshold else f"{c:.0%}"
 
 
+def _found_check(found: dict[str, Any]) -> str:
+    """The Check cell of a looked-up value: where it is from, to confirm."""
+    where = found.get("source", "lookup")
+    if found.get("file"):
+        where += f": {found['file']}"
+    elif found.get("title"):
+        where += f": {found['title']}"
+    if found.get("checked"):
+        where += f"; sizes: {found['checked']}"
+    return f"⚠ check ({where})"
+
+
 def _sentence(s: str) -> str:
     """`s` ending in a full stop and a space, ready for the next sentence."""
     s = (s or "").strip()
@@ -331,6 +343,9 @@ def _layer_rows(layer: dict[str, Any], specs: list[dict], threshold: float) -> l
         ai = (layer.get("_ai") or {}).get(s["key"])
         reviewed = s["key"] in (layer.get("_reviewed") or [])
         check = _check(ai.get("confidence"), threshold, reviewed) if ai and not platform.is_placeholder(value) else ""
+        found = (layer.get("_lookup") or {}).get(s["key"])
+        if found and not reviewed and not platform.is_placeholder(value):
+            check = _found_check(found)
         if platform.is_placeholder(value) and s.get("required"):
             check = "required"
         row: dict[str, Any] = {"cells": [s["label"] + (REQUIRED if s.get("required") else ""),
@@ -369,7 +384,8 @@ def _platform_sections(block: dict[str, Any], schema: dict[str, Any], threshold:
     b = block.get("benchmark") or {}
     bspecs = schema["layers"]["benchmark"]
     out.append({"id": "benchmark", "title": "Benchmark", "sheet": "Benchmark",
-                "intro": "Shown on the model validation platform. Proposed by the LLM where Check has a value.",
+                "intro": "Shown on the model validation platform. Proposed by the LLM where Check has a percentage; "
+                         "looked up on Wikipedia or the TIB Terminology Service where it says check.",
                 "notes": _readonly_notes(b, bspecs), "columns": field_cols, "rows": _layer_rows(b, bspecs, threshold)})
     out += _table_sections("benchmark", b, bspecs, threshold)
     ispecs = schema["layers"]["implementation"]
@@ -397,6 +413,10 @@ def _table_sections(prefix: str, layer: dict[str, Any], specs: list[dict], thres
         note = ""
         if ai and rows and s["key"] not in (layer.get("_reviewed") or []):
             note = f" Proposed by the LLM ({_check(ai.get('confidence'), threshold)})."
+        found = (layer.get("_lookup") or {}).get(s["key"])
+        if found and rows and s["key"] not in (layer.get("_reviewed") or []):
+            note += (f" Term, vocabulary and link from the {found.get('source', 'lookup')}"
+                     + (f" ({found['matched']})" if found.get("matched") else "") + ": check them.")
         columns = s.get("columns") or ["name", "value"]
         title = title_prefix + s["label"]
         out.append({"id": f"{prefix}.{s['key']}", "title": title, "sheet": title[:31],
@@ -595,7 +615,7 @@ def rebuild_outputs(record: dict[str, Any]) -> int:
     caches, so nothing is asked and the LLM is not called."""
     import workflow
 
-    argv = list(record["argv"]) + ["--skip-review", "--no-platform-ai"]
+    argv = list(record["argv"]) + ["--skip-review", "--no-platform-ai", "--no-platform-lookup"]
     if record.get("scenario_params"):
         argv += ["--scenario-params", record["scenario_params"]]
     links = _json(Path(record["module_dir"]) / LINKS_CACHE) or {}

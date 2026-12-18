@@ -411,8 +411,9 @@ def _update_general(existing: tuple[str, dict, dict], new_block: dict, files: di
                           + " (they belong to each software's file now)")
     for key in fills:
         gb[key] = nb[key]
-        if key in (nb.get("_ai") or {}):
-            gb.setdefault("_ai", {})[key] = nb["_ai"][key]
+        for meta in ("_ai", "_lookup"):
+            if key in (nb.get(meta) or {}):
+                gb.setdefault(meta, {})[key] = nb[meta][key]
         changed = True
     if fills:
         plan.notes.append("General metadata: filled from this run (empty before): " + ", ".join(fills))
@@ -421,11 +422,15 @@ def _update_general(existing: tuple[str, dict, dict], new_block: dict, files: di
         choice = on_conflict(key, gb[key], nb[key]) if on_conflict else "existing"
         if choice == "new":
             gb[key] = nb[key]
+            for meta in ("_ai", "_lookup"):
+                if key in (nb.get(meta) or {}):
+                    gb.setdefault(meta, {})[key] = nb[meta][key]
             changed = True
             plan.notes.append(f"General metadata: benchmark.{key} replaced by this run's value")
         elif isinstance(choice, tuple) and choice[0] == "own":
             gb[key] = choice[1]
             (gb.get("_ai") or {}).pop(key, None)  # written by a person
+            (gb.get("_lookup") or {}).pop(key, None)
             gb.setdefault("_reviewed", [])
             if key not in gb["_reviewed"]:
                 gb["_reviewed"].append(key)
@@ -517,6 +522,8 @@ def prepare(output_dir: Path, repo: Path, *, version: str | None = None, out: Pa
 
     # 2. the platform metadata: general next to the description, each software's in its folder
     rel_dataset = None
+    general: dict | None = None
+    files: dict[str, str] = {}
     targets: set[str] = set()
     if dataset_path is not None:
         ds_doc = _json(dataset_path)
@@ -542,7 +549,6 @@ def prepare(output_dir: Path, repo: Path, *, version: str | None = None, out: Pa
                     if name not in deps and oroot.get("schema:softwareRequirements") and len(ob["implementations"]) == 1:
                         deps[name] = oroot["schema:softwareRequirements"]
             block["benchmark"]["version"] = version
-            files = {}
             if existing_general:
                 files.update((existing_general[2].get("implementationFiles") or {}))
             for name, impl in (block.get("implementations") or {}).items():
@@ -639,7 +645,15 @@ def prepare(output_dir: Path, repo: Path, *, version: str | None = None, out: Pa
             plan.checks.append(f"Same {n} configurations, parameters and units as {ref}: "
                                "Snakefiles and run scripts need no change.")
 
-    # 5. licensing
+    # 5. the geometry picture next to the general metadata, and every run profile
+    #    listing what goes into the result's RO-Crate
+    picture = None
+    if general is not None and dataset_path is not None:
+        picture = _copy_geometry(general, dataset_path, repo, version, plan)
+    if rel_dataset:
+        _update_profiles(repo, rel_dataset, picture, files, plan)
+
+    # 6. licensing
     for rel in [rel_bench] + sorted(targets):
         covered = reuse_covers(repo, rel)
         if covered is False:
@@ -652,6 +666,120 @@ def prepare(output_dir: Path, repo: Path, *, version: str | None = None, out: Pa
 
     write_copy_md(plan, repo, software)
     return plan
+
+
+# ---------------------------------------------------------------------------
+# the geometry picture and the run profiles
+
+_SPDX = ((r"cc\s*by-sa\s*([\d.]+)", "CC-BY-SA-{}"), (r"cc\s*by\s*([\d.]+)", "CC-BY-{}"),
+         (r"cc0|cc-zero|zero", "CC0-1.0"), (r"public domain|^pd", "LicenseRef-PublicDomain"))
+
+
+def spdx_of(license: str) -> str | None:
+    """The SPDX identifier of a license as Wikimedia Commons or Unpaywall name it."""
+    text = (license or "").strip()
+    if re.fullmatch(r"[A-Za-z0-9.+-]+", text) and "-" in text and not text.lower().startswith(("cc ", "pd")):
+        return text  # already an identifier, e.g. the repository's MIT / CC-BY-4.0
+    for pattern, spdx in _SPDX:
+        m = re.search(pattern, text, re.I)
+        if m:
+            version = m.group(1) if m.groups() else ""
+            v = version if "." in version else (version + ".0" if version else "")
+            return spdx.format(v) if "{}" in spdx else spdx
+    return None
+
+
+def _copy_geometry(general: dict, dataset_path: Path, repo: Path, version: str, plan: "Plan") -> str | None:
+    """Copy the picture the general metadata names (geometry_figure) from
+    benchmantic's output into benchmark/<version>/, with a REUSE .license
+    file; returns its path in the repository, or None."""
+    b = general.get("benchmark") or {}
+    name = b.get("geometry_figure")
+    if not name or platform.is_placeholder(name) or "/" in str(name):
+        return None
+    rel = f"benchmark/{version}/{name}"
+    source = dataset_path.parent / str(name)
+    if not source.is_file():
+        return rel if (repo / rel).is_file() else None
+    target = plan.out / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    data = source.read_bytes()
+    if (repo / rel).is_file() and (repo / rel).read_bytes() == data:
+        return rel
+    target.write_bytes(data)
+    where = {"repository": "the benchmark repository's docs", "paper": "the cited paper",
+             "drawing": "a drawing made from the metadata", "wikimedia": "Wikimedia Commons"}.get(str(b.get("geometry_image_source")), "")
+    plan.files.append((rel, "replaces" if (repo / rel).exists() else "new",
+                       "geometry picture for the platform" + (f", from {where}" if where else "")))
+    for old in (repo / "benchmark" / version).glob(f"{Path(str(name)).stem}.*"):
+        if old.name != Path(str(name)).name and old.suffix.lower() in (".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp"):
+            plan.remove.append((old.relative_to(repo).as_posix(), "replaced by the new geometry picture"))
+    if (repo / "REUSE.toml").exists() or (repo / "LICENSES").is_dir():
+        license = b.get("geometry_image_license")
+        spdx = spdx_of(license) if license and not platform.is_placeholder(license) else None
+        holder = b.get("geometry_image_author")
+        holder = holder if holder and not platform.is_placeholder(holder) else "The benchmark authors"
+        if spdx:
+            (plan.out / (rel + ".license")).write_text(
+                f"SPDX-FileCopyrightText: {holder}\n\nSPDX-License-Identifier: {spdx}\n", encoding="utf-8")
+            plan.files.append((rel + ".license", "replaces" if (repo / (rel + ".license")).exists() else "new",
+                               f"the picture's license for REUSE ({spdx})"))
+            if not (repo / "LICENSES" / f"{spdx}.txt").exists():
+                plan.notes.append(f"REUSE: the repository has no LICENSES/{spdx}.txt yet -- run "
+                                  f"`reuse download {spdx}` in the repository before committing"
+                                  + (" (and write a short LICENSES/LicenseRef-PublicDomain.txt)"
+                                     if spdx.startswith("LicenseRef") else ""))
+        else:
+            plan.warnings.append(f"{rel}: its license ({license or 'unknown'}) could not be turned into an SPDX "
+                                 "identifier; add a .license file for REUSE by hand")
+    return rel
+
+
+def _with_entries(text: str, entries: list[str]) -> str:
+    """The profile with `entries` added to its metadata-files list."""
+    missing = [e for e in entries if not re.search(r"^\s*-\s*['\"]?" + re.escape(e) + r"['\"]?\s*$", text, re.M)]
+    if not missing:
+        return text
+    lines = text.splitlines()
+    key = next((i for i, line in enumerate(lines) if re.match(r"^metadata-files:\s*(\[\s*\])?\s*(#.*)?$", line)), None)
+    if key is None:
+        tail = "" if text.endswith("\n") or not text else "\n"
+        return text + tail + "metadata-files:\n" + "".join(f"  - {e}\n" for e in missing)
+    lines[key] = "metadata-files:"
+    end, indent = key + 1, "  "
+    while end < len(lines) and (re.match(r"^\s+-\s", lines[end]) or not lines[end].strip()):
+        if lines[end].strip():
+            indent = lines[end][: len(lines[end]) - len(lines[end].lstrip())]
+        end += 1
+    while end > key + 1 and not lines[end - 1].strip():
+        end -= 1
+    lines[end:end] = [f"{indent}- {e}" for e in missing]
+    return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+
+
+def _update_profiles(repo: Path, rel_general: str, picture: str | None, files: dict[str, str], plan: "Plan") -> None:
+    """Each run profile (provenance/profiles/main-rocrate-<software>.yml) lists
+    the general metadata, the geometry picture and its software's file under
+    metadata-files, so they go into the result's RO-Crate."""
+    import os
+    profiles = sorted((repo / "provenance" / "profiles").glob("main-rocrate-*.yml"))
+    for profile in profiles:
+        rel = profile.relative_to(repo).as_posix()
+        software = profile.stem.removeprefix("main-rocrate-")
+        wanted = [rel_general] + ([picture] if picture else [])
+        mine = next((r for name, r in files.items() if _slug(name) == software or name == software), None)
+        if mine:
+            wanted.append(mine)
+        entries = [os.path.relpath(repo / w, profile.parent).replace(os.sep, "/") for w in wanted]
+        current = (plan.out / rel) if (plan.out / rel).exists() else profile
+        text = current.read_text(encoding="utf-8")
+        new = _with_entries(text, entries)
+        if new == text:
+            continue
+        (plan.out / rel).parent.mkdir(parents=True, exist_ok=True)
+        (plan.out / rel).write_text(new, encoding="utf-8")
+        if not any(f[0] == rel for f in plan.files):
+            plan.files.append((rel, "replaces", "lists the metadata files and the geometry picture for the RO-Crate"))
 
 
 # ---------------------------------------------------------------------------

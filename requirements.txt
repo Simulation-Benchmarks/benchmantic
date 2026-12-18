@@ -9,3 +9,4 @@ pyyaml
 rdflib
 semantic-benchmark~=0.6.1
 openpyxl          # review.xlsx (review_table.py)
+pymupdf           # figures from openly licensed papers (platform_metadata.py lookup); optional

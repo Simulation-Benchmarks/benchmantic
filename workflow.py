@@ -20,6 +20,8 @@ Takes every option of describe_benchmark.py, plus:
     --platform                      also add what the model validation platform shows
                                     to <name>_dataset.jsonld (platform_metadata.py)
     --no-platform-ai                with --platform: do not let the LLM propose the fields
+    --no-platform-lookup            with --platform: do not look up the geometry picture
+                                    (Wikipedia) and the tags' terms (TIB Terminology Service)
     --platform-previous PATH        a dataset file whose filled-in platform fields to
                                     keep, e.g. the benchmark repository's copy (default:
                                     the one in outputs/<software-name>/ before this run)
@@ -60,6 +62,7 @@ def main(argv: list[str] | None = None) -> None:
     extra_ap.add_argument("--platform", action="store_true")
     extra_ap.add_argument("--platform-previous", type=Path, default=None)
     extra_ap.add_argument("--no-platform-ai", action="store_true")
+    extra_ap.add_argument("--no-platform-lookup", action="store_true")
 
     db_parser = describe_benchmark.build_arg_parser()
 
@@ -150,6 +153,13 @@ def main(argv: list[str] | None = None) -> None:
                     )
                 except (RuntimeError, ValueError) as exc:
                     print(f"The LLM could not propose the platform fields ({exc}); they stay placeholders.")
+            if not extra_args.no_platform_lookup:
+                # after the LLM: it proposes the other names and tags the lookup searches for
+                module_dir = (getattr(build_args, "build_stats", None) or {}).get("module_dir")
+                platform_metadata.run_lookup(
+                    dataset_path, implementation=Path(module_dir) if module_dir else None,
+                    draw=not extra_args.no_platform_ai,
+                    provider=getattr(build_args, "provider", None), model=getattr(build_args, "model", None))
 
     # The one review of the run: editable tables (browser or review.xlsx) of everything
     # the LLM answered and everything still to fill in.

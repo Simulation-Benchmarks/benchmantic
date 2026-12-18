@@ -37,7 +37,7 @@ def outputs(tmp_path, monkeypatch):
     import workflow
     with pytest.raises(SystemExit):
         workflow.main(["--config", str(example / "benchmantic.yaml"), "--no-mardi-lookup", "--platform",
-                       "--no-platform-ai", "--skip-check"])
+                       "--no-platform-ai", "--no-platform-lookup", "--skip-check"])
     return tmp_path / "outputs" / "dumux"
 
 
@@ -310,4 +310,51 @@ def test_metadata_file_paths_are_not_taken_for_descriptions(tmp_path, outputs):
     profile.parent.mkdir(parents=True)
     profile.write_text(f"metadata-files:\n  - ../../{rel}\n")
     plan = prepare_repository.prepare(outputs, repo, out=tmp_path / "again", on_conflict=lambda *a: "existing")
-    assert "provenance/profiles/main-rocrate-dumux.yml" not in [f for f, _, _ in plan.files]
+    # the profile only gains this software's file; the general file's entry stays as it was
+    new = (plan.out / "provenance/profiles/main-rocrate-dumux.yml").read_text()
+    assert new.splitlines()[:2] == ["metadata-files:", f"  - ../../{rel}"]
+    assert all("_benchmark.jsonld" not in line for line in new.splitlines())
+
+
+def test_geometry_picture_goes_next_to_the_general_metadata_and_into_the_profiles(tmp_path, outputs):
+    ds_path = next(outputs.glob("*_dataset.jsonld"))
+    ds = json.loads(ds_path.read_text())
+    block = platform.read_block(ds)
+    stem = ds_path.name.removesuffix("_dataset.jsonld")
+    (outputs / f"{stem}_geometry.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+    block["benchmark"].update(geometry_figure=f"{stem}_geometry.svg", geometry_image_source="wikimedia",
+                              geometry_image_license="CC BY-SA 4.0", geometry_image_author="Jane Doe")
+    platform.embed(ds, block)
+    ds_path.write_text(json.dumps(ds))
+    repo = _repo(tmp_path, outputs, reuse="version = 1\n")
+    profiles = repo / "provenance" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "main-rocrate-dumux.yml").write_text(
+        "crate-name: rc dumux\nmetadata-files:\n  - ../../dumux/old.jsonld\nother: 1\n")
+    (profiles / "main-rocrate-openfoam.yml").write_text("crate-name: rc openfoam\n")
+
+    plan = prepare_repository.prepare(outputs, repo, out=tmp_path / "for-repo")
+    pic = f"benchmark/1.0.0/{stem}_geometry.svg"
+    assert (plan.out / pic).read_text().startswith("<svg")
+    assert (plan.out / (pic + ".license")).read_text() == (
+        "SPDX-FileCopyrightText: Jane Doe\n\nSPDX-License-Identifier: CC-BY-SA-4.0\n")
+    assert any("reuse download CC-BY-SA-4.0" in n for n in plan.notes)
+    dumux = (plan.out / "provenance/profiles/main-rocrate-dumux.yml").read_text()
+    assert dumux.splitlines()[:6] == [
+        "crate-name: rc dumux", "metadata-files:", "  - ../../dumux/old.jsonld",
+        f"  - ../../benchmark/1.0.0/{stem}_metadata.jsonld", f"  - ../../{pic}",
+        f"  - ../../dumux/{stem}_dumux_metadata.jsonld"]
+    assert dumux.splitlines()[6] == "other: 1"
+    openfoam = (plan.out / "provenance/profiles/main-rocrate-openfoam.yml").read_text()
+    assert openfoam.endswith(f"metadata-files:\n  - ../../benchmark/1.0.0/{stem}_metadata.jsonld\n"
+                             f"  - ../../{pic}\n  - ../../openfoam/{stem}_openfoam_metadata.jsonld\n")
+    assert {f[0] for f in plan.files} >= {pic, pic + ".license", "provenance/profiles/main-rocrate-dumux.yml"}
+
+
+def test_spdx_of_commons_and_paper_licenses():
+    assert prepare_repository.spdx_of("CC BY-SA 4.0") == "CC-BY-SA-4.0"
+    assert prepare_repository.spdx_of("CC BY 3.0") == "CC-BY-3.0"
+    assert prepare_repository.spdx_of("CC BY 4") == "CC-BY-4.0"
+    assert prepare_repository.spdx_of("CC0 1.0") == "CC0-1.0"
+    assert prepare_repository.spdx_of("Public domain") == "LicenseRef-PublicDomain"
+    assert prepare_repository.spdx_of("MIT") is None or prepare_repository.spdx_of("Apache-2.0") == "Apache-2.0"
