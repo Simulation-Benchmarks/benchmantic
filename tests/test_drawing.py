@@ -181,24 +181,22 @@ def test_checked_lengths():
     assert drawing.checked_lengths(PLATE, values) == []
 
 
-def test_a_drawing_with_no_checked_length_waits_for_wikipedia(tmp_path):
+def test_a_drawing_comes_before_wikipedia_even_with_no_checked_length(tmp_path):
     import test_lookup as T
-    msgs = []
     bench = T._bench()
     lookup.lookup_geometry(bench, out_dir=tmp_path, stem="rc", sources=("drawing", "wikimedia"), drawer=_plate_drawer,
-                           fetch=T.FakeWeb(), fetch_bytes=T._bytes_web(), log=msgs.append)
-    assert bench["geometry_image_source"] == "wikimedia"
-    assert any("trying Wikipedia first" in m for m in msgs)
-    assert bench["geometry_drawing"]["title"] == PLATE["title"]  # kept: fill in the values, then redraw
-
-
-def test_without_a_wikipedia_picture_the_unchecked_drawing_is_used(tmp_path):
-    import test_lookup as T
-    bench = T._bench(title="Plate", alternative_names=["Infinite plate"])  # no article
-    lookup.lookup_geometry(bench, out_dir=tmp_path, stem="ph", sources=("drawing", "wikimedia"), drawer=_plate_drawer,
-                           fetch=T.FakeWeb(), fetch_bytes=T._bytes_web(), log=lambda m: None)
+                           fetch=lambda *a: pytest.fail("Wikipedia asked"), fetch_bytes=T._bytes_web(),
+                           log=lambda m: None)
     assert bench["geometry_image_source"] == "drawing"
-    assert bench["_lookup"]["geometry_figure"]["checked"] == "no length checked"
+    assert bench["_lookup"]["geometry_figure"]["checked"] == "no length checked"  # said in the review
+
+
+def test_without_an_llm_wikipedia_is_the_last_resort(tmp_path):
+    import test_lookup as T
+    bench = T._bench()
+    lookup.lookup_geometry(bench, out_dir=tmp_path, stem="ph", sources=("drawing", "wikimedia"), drawer=None,
+                           fetch=T.FakeWeb(), fetch_bytes=T._bytes_web(), log=lambda m: None)
+    assert bench["geometry_image_source"] == "wikimedia"
 
 
 def test_a_checked_drawing_comes_before_wikipedia_and_says_what_was_checked(tmp_path):

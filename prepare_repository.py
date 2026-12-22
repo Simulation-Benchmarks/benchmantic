@@ -389,6 +389,15 @@ def ask_on_conflict(key: str, existing: Any, new: Any) -> Any:
             return ("own", value)
 
 
+GEOMETRY_GROUP = ("geometry_figure", "geometry_image_source", "geometry_image_credit", "geometry_image",
+                  "geometry_image_page", "geometry_image_author", "geometry_image_license",
+                  "geometry_image_license_url", "wikipedia_article", "geometry_drawing")
+
+
+def gb_old_source(block: dict) -> str:
+    return str((block.get("benchmark") or {}).get("geometry_image_source") or "")
+
+
 def _update_general(existing: tuple[str, dict, dict], new_block: dict, files: dict[str, str], plan: "Plan",
                     on_conflict: Any) -> tuple[str, dict, dict]:
     """Keep the repository's general metadata. Add this software's file to
@@ -400,6 +409,38 @@ def _update_general(existing: tuple[str, dict, dict], new_block: dict, files: di
     nb = new_block.get("benchmark") or {}
     fills, conflicts = general_conflicts(general, new_block)
     changed = False
+    # the geometry picture goes as a whole, by the rank of its source: a better one
+    # replaces the repository's, a worse one never does (never a person's own)
+    from metadata import lookup
+    old_rank, new_rank = lookup.picture_rank(gb), lookup.picture_rank(nb)
+    group = [k for k in GEOMETRY_GROUP if k in nb or k in gb]
+    if new_rank < old_rank and nb.get("geometry_figure"):
+        caption_looked_up = "geometry_caption" in (nb.get("_lookup") or {})
+        for key in group + (["geometry_caption"] if caption_looked_up else []):
+            if key in nb:
+                gb[key] = nb[key]
+            for meta in ("_ai", "_lookup"):
+                if key in (nb.get(meta) or {}):
+                    gb.setdefault(meta, {})[key] = nb[meta][key]
+                elif key in (gb.get(meta) or {}):
+                    gb[meta].pop(key)
+            if key in (gb.get("_reviewed") or []) and key not in (nb.get("_reviewed") or []):
+                gb["_reviewed"].remove(key)
+        changed = True
+        if old_rank < float("inf"):
+            plan.notes.append("General metadata: geometry picture replaced -- this run's comes from the "
+                              f"{lookup.SOURCE_NAMES.get(str(nb.get('geometry_image_source')), 'lookup')}, "
+                              f"which ranks above the {lookup.SOURCE_NAMES.get(str(gb_old_source(block)), 'earlier source')}")
+        else:
+            plan.notes.append("General metadata: geometry picture added")
+        skip = set(group) | ({"geometry_caption"} if caption_looked_up else set())
+    else:
+        skip = set(group) if old_rank < float("inf") else set()
+        if skip and new_rank > old_rank and nb.get("geometry_figure") and new_rank < float("inf"):
+            plan.notes.append("General metadata: kept the repository's geometry picture (from a better or the "
+                              "same source)")
+    fills = [k for k in fills if k not in skip]
+    conflicts = [k for k in conflicts if k not in skip]
     # fields that no longer belong to the benchmark (e.g. authors and license: per software now)
     known = {spec["key"] for spec in platform.load_schema()["layers"]["benchmark"]}
     stale = [k for k in gb if not k.startswith("_") and k not in known]
@@ -719,6 +760,12 @@ def _copy_geometry(general: dict, dataset_path: Path, repo: Path, version: str, 
         spdx = spdx_of(license) if license and not platform.is_placeholder(license) else None
         holder = b.get("geometry_image_author")
         holder = holder if holder and not platform.is_placeholder(holder) else "The benchmark authors"
+        old_sidecar = repo / (rel + ".license")
+        if spdx and old_sidecar.is_file():
+            m = re.search(r"SPDX-License-Identifier:\s*(\S+)", old_sidecar.read_text(encoding="utf-8"))
+            if m and m.group(1) != spdx:
+                plan.notes.append(f"REUSE: the old picture's license {m.group(1)} may be unused now -- if `reuse lint` "
+                                  f"says so, remove LICENSES/{m.group(1)}.txt (git rm)")
         if spdx:
             (plan.out / (rel + ".license")).write_text(
                 f"SPDX-FileCopyrightText: {holder}\n\nSPDX-License-Identifier: {spdx}\n", encoding="utf-8")

@@ -104,69 +104,116 @@ _MD_IMAGE = re.compile(r"!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+\"([^\"]*)\")?\s*
 _HTML_IMAGE = re.compile(r"<img\b[^>]*?\bsrc\s*=\s*[\"']([^\"']+)[\"'][^>]*>", re.I)
 _HTML_ALT = re.compile(r"\balt\s*=\s*[\"']([^\"']*)[\"']", re.I)
 _RST_IMAGE = re.compile(r"^\s*\.\.\s+(?:image|figure)::\s*(\S+)", re.M)
-_DOC_FOLDERS = ("docs", "doc", "documentation", "figures", "figs", "images", "img", "assets", "media")
-_SKIP_FOLDERS = {".git", "node_modules", "outputs", "results", "build", ".snakemake", "__pycache__", ".venv"}
+_TEX_IMAGE = re.compile(r"\\includegraphics\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}")
+_TEX_CAPTION = re.compile(r"\\caption\s*\{([^}]*)\}")
+_DOC_FOLDERS = ("docs", "doc", "documentation", "figures", "figs", "images", "img", "assets", "media", "pics")
+_DOC_SUFFIXES = (".md", ".rst", ".txt", ".html", ".tex", ".markdown")
+_SKIP_FOLDERS = {".git", "node_modules", "outputs", "output", "results", "result", "build", ".snakemake",
+                 "__pycache__", ".venv", "venv", "processor0", "processor1", "postProcessing", "VTK", "logs",
+                 ".ipynb_checkpoints", "dist", "site-packages"}
+_SETUP_NAME = re.compile(r"geometr|set-?up|sketch|schemat|domain|configuration|problem|cylinders?|annulus", re.I)
+MAX_DOC_FILES = 300
 
 
-def _doc_files(root: Path) -> list[Path]:
-    out = [p for p in root.glob("README*") if p.is_file()]
-    for folder in _DOC_FOLDERS:
-        d = root / folder
-        if d.is_dir():
-            out += [p for p in d.rglob("*") if p.suffix.lower() in (".md", ".rst", ".txt", ".html")
-                    and not (_SKIP_FOLDERS & set(p.parts))]
+def _walk(root: Path, suffixes: tuple[str, ...], limit: int) -> list[Path]:
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_FOLDERS and not d.startswith(".")]
+        for name in filenames:
+            if name.lower().endswith(suffixes):
+                out.append(Path(dirpath) / name)
+                if len(out) >= limit:
+                    return out
     return out
 
 
 def _refs_in(text: str) -> list[tuple[str, str]]:
-    """(target, alt text) of every picture a Markdown / HTML / reST text shows."""
+    """(target, alt text) of every picture a Markdown / HTML / reST / LaTeX text shows."""
     refs = [(m.group(2), (m.group(1) or "") + " " + (m.group(3) or "")) for m in _MD_IMAGE.finditer(text)]
     for m in _HTML_IMAGE.finditer(text):
         alt = _HTML_ALT.search(m.group(0))
         refs.append((m.group(1), alt.group(1) if alt else ""))
     refs += [(m.group(1), "") for m in _RST_IMAGE.finditer(text)]
+    for m in _TEX_IMAGE.finditer(text):
+        caption = _TEX_CAPTION.search(text, m.end(), m.end() + 600)
+        refs.append((m.group(1).strip(), caption.group(1) if caption else ""))
     return refs
 
 
-def _context(text: str, target: str, width: int = 300) -> str:
+def _context(text: str, target: str, width: int = 120) -> str:
     i = text.find(target)
     return text[max(0, i - width): i + width] if i >= 0 else ""
 
 
-def repository_candidates(root: Path, *, repo_url: str | None = None, license: str | None = None,
-                          topic: set[str] = frozenset(), extra_roots: list[Path] = ()) -> list[dict[str, Any]]:
-    """Pictures the repository's README and documentation show, or that lie in
-    a documentation folder, best first. `root` is a local checkout."""
-    root = root.resolve()
-    found: dict[Path, dict[str, Any]] = {}
+def _resolve(base: Path, target: str) -> Path | None:
+    path = base / urllib.parse.unquote(target.split("#")[0].split("?")[0])
+    if path.suffix.lower() in PICTURE_SUFFIXES:
+        return path
+    for suffix in PICTURE_SUFFIXES:  # LaTeX leaves the suffix out
+        if path.with_suffix(suffix).is_file():
+            return path.with_suffix(suffix)
+    return None
 
-    def add(path: Path, alt: str, shown: bool, context: str = "") -> None:
+
+def repository_candidates(root: Path | None, *, repo_url: str | None = None, license: str | None = None,
+                          topic: set[str] = frozenset(), two_d: bool = False, code_root: Path | None = None,
+                          code_license: str | None = None, extra_roots: list[Path] = ()) -> list[dict[str, Any]]:
+    """Pictures of the set-up in the benchmark repository (`root`) and in the
+    source code (`code_root`, e.g. the OpenFOAM case): every picture their
+    documentation shows -- README, docs, any Markdown, reST, HTML or LaTeX
+    file -- and pictures named like a sketch of the set-up anywhere in them;
+    not logos, badges or result plots. Best first."""
+    found: dict[Path, dict[str, Any]] = {}
+    places = []
+    if root:
+        places.append((Path(root).resolve(), "repository", license))
+    for extra in [code_root, *extra_roots]:
+        if extra and Path(extra).is_dir() and all(Path(extra).resolve() != p[0] for p in places):
+            places.append((Path(extra).resolve(), "code", code_license if extra == code_root else license))
+
+    def add(base: Path, kind: str, lic: str | None, path: Path | None, alt: str, shown: bool, context: str = "") -> None:
+        if path is None:
+            return
         try:
-            rel = path.resolve().relative_to(root).as_posix()
-        except ValueError:
+            path = path.resolve()
+            rel = path.relative_to(base).as_posix()
+        except (ValueError, OSError):
             return
         if path.suffix.lower() not in PICTURE_SUFFIXES or not path.is_file() or JUNK.search(rel + " " + alt):
             return
-        if _SKIP_FOLDERS & set(Path(rel).parts):
+        if _SKIP_FOLDERS & set(Path(rel).parts) or path.stat().st_size > MAX_BYTES:
             return
-        score = _score_text(f"{rel} {alt} {context}", set(topic)) + (1.5 if shown else 0) \
-            + (0.5 if path.suffix.lower() == ".svg" else 0)
+        if RESULT_WORDS.search(f"{path.stem} {alt}") and not DIAGRAM_WORDS.search(f"{path.stem} {alt}"):
+            return  # a result plot, by its own name or caption
+        text = f"{rel} {alt} {context}"
+        score = _score_text(text, set(topic)) + (1.5 if shown else 0) + (0.5 if path.suffix.lower() == ".svg" else 0)
         if re.search(r"geometr|set-?up|sketch|schemat|domain", rel + " " + alt, re.I):
             score += 2
+        if two_d and re.search(r"\b3\s*-?d\b|three[- ]dimensional|perspective|isometric", text, re.I):
+            score -= 3
+        if two_d and re.search(r"\b2\s*-?d\b|two[- ]dimensional|cross[- ]?section", text, re.I):
+            score += 1
         old = found.get(path)
-        if old and old["score"] >= score:
+        if old:  # the same picture again: the better score, and the caption if this one has it
+            old["score"] = max(old["score"], round(score, 2))
+            if alt.strip() and not old["description"]:
+                old["description"] = alt.strip()
             return
+        is_repo = kind == "repository"
+        where = "the benchmark repository" + (f" ({_repo_name(repo_url)})" if repo_url else "") if is_repo \
+            else f"the source code ({base.name})"
         found[path] = {
-            "source": "repository", "file": rel, "data": None, "path": path,
-            "url": _blob_url(repo_url, rel, raw=True), "page": _blob_url(repo_url, rel),
-            "author": "", "license": license or "", "license_url": "",
-            "credit": f"{rel} in the benchmark repository" + (f" ({_repo_name(repo_url)})" if repo_url else ""),
-            "description": alt.strip(), "score": round(score, 2),
+            "source": kind, "file": rel, "data": None, "path": path,
+            "url": _blob_url(repo_url, rel, raw=True) if is_repo else "",
+            "page": _blob_url(repo_url, rel) if is_repo else "",
+            "author": "", "license": lic or "", "license_url": "",
+            "credit": f"{rel} in {where}", "description": alt.strip(), "score": round(score, 2),
         }
 
-    for base in [root, *extra_roots]:
-        base = base.resolve()
-        for doc in _doc_files(base):
+    for base, kind, lic in places:
+        for doc in _walk(base, _DOC_SUFFIXES, MAX_DOC_FILES):
+            if doc.name.upper().startswith(("LICENSE", "CHANGELOG", "CONTRIBUTING", "CODE_OF_CONDUCT")):
+                continue
             try:
                 text = doc.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -174,13 +221,14 @@ def repository_candidates(root: Path, *, repo_url: str | None = None, license: s
             for target, alt in _refs_in(text):
                 if re.match(r"^[a-z]+:", target, re.I):  # a web address: badges, other sites
                     continue
-                add((doc.parent / urllib.parse.unquote(target.split("#")[0])), alt, True, _context(text, target))
-        for folder in _DOC_FOLDERS:
-            d = base / folder
-            if d.is_dir():
-                for p in d.rglob("*"):
-                    add(p, "", False)
-    return sorted((c for c in found.values() if c["score"] > 1), key=lambda c: -c["score"])
+                add(base, kind, lic, _resolve(doc.parent, target), alt, True, _context(text, target))
+        for pic in _walk(base, PICTURE_SUFFIXES, 2000):
+            rel = pic.relative_to(base).as_posix()
+            in_docs = bool(set(p.lower() for p in Path(rel).parts[:-1]) & set(_DOC_FOLDERS))
+            if in_docs or _SETUP_NAME.search(pic.stem):
+                add(base, kind, lic, pic, "", False)
+    return sorted((c for c in found.values() if c["score"] > 1),
+                  key=lambda c: (-c["score"], c["source"] != "repository"))
 
 
 def remote_repository_candidates(repo_url: str, *, fetch, fetch_bytes: FetchBytes = fetch_bytes,
@@ -397,7 +445,7 @@ def pdf_figures(pdf: bytes, *, max_pages: int = 30, dpi: int = 160) -> list[dict
 
 
 def paper_candidates(doi: str | None, citation: str | None, *, email: str | None, fetch,
-                     fetch_bytes: FetchBytes = fetch_bytes, topic: set[str] = frozenset(),
+                     fetch_bytes: FetchBytes = fetch_bytes, topic: set[str] = frozenset(), two_d: bool = False,
                      log: Callable[[str], None] = print) -> list[dict[str, Any]]:
     doi = doi or find_paper(citation or "", fetch=fetch)
     if not doi:
@@ -428,6 +476,8 @@ def paper_candidates(doi: str | None, citation: str | None, *, email: str | None
     out = []
     for fig in pdf_figures(pdf):
         score = _score_text(fig["caption"], set(topic)) + (0.6 if fig["number"] == 1 else 0.3 if fig["number"] == 2 else 0)
+        if two_d and re.search(r"\b3\s*-?d\b|three[- ]dimensional|perspective", fig["caption"], re.I):
+            score -= 3
         if score <= 1:
             continue
         out.append({"source": "paper", "file": f"Fig. {fig['number']}", "data": fig["png"],

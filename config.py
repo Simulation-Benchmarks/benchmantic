@@ -55,7 +55,7 @@ def translate(data: dict[str, Any], source: Path) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in data.items():
         key = str(key).lstrip("-").replace("-", "_")
-        if key == "repository":  # create_benchmark_repo.py's settings, not benchmantic's
+        if key in ("repository", "geometry"):  # read by workflow.py's platform step, not by describe_benchmark
             continue
         if key in ("llm_api_key", "api_key") or key.endswith("_api_key"):
             sys.exit(f"Error: {source}: API keys don't go into run config files (they get shared). Set "

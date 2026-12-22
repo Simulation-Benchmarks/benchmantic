@@ -27,6 +27,7 @@ mirrors) can pass their own.
 from __future__ import annotations
 
 import difflib
+import math
 import html
 import json
 import re
@@ -317,7 +318,7 @@ GEOMETRY_FIELDS = {"geometry_image": "url", "geometry_image_page": "page",
                    "geometry_image_author": "author", "geometry_image_license": "license",
                    "geometry_image_license_url": "license_url", "geometry_image_source": "source",
                    "geometry_image_credit": "credit"}
-SOURCES = ("repository", "paper", "drawing", "wikimedia")
+SOURCES = ("repository", "paper", "drawing", "wikimedia")  # "repository" covers the source code too
 
 
 def _topic(bench: dict[str, Any]) -> set[str]:
@@ -364,56 +365,119 @@ def wikimedia_candidates(bench: dict[str, Any], *, lang: str, article: str | Non
     return cands, written
 
 
+SOURCE_NAMES = {"user": "named by the benchmark's authors", "repository": "benchmark repository",
+                "code": "source code", "paper": "cited paper", "drawing": "drawing from the metadata",
+                "wikimedia": "Wikimedia Commons"}
+_2D = re.compile(r"\b(2\s*-?\s*d|two[- ]dimensional|1\s*-?\s*d|one[- ]dimensional)\b", re.I)
+_SHOWS_2D = re.compile(r"(\b2\s*-?\s*d\b|two[- ]dimensional|cross[- ]?section|\bsection\b|\bplane\b|planar|"
+                       r"top view|plan view|in the plane)", re.I)
+_SHOWS_3D = re.compile(r"(\b3\s*-?\s*d\b|three[- ]dimensional|perspective|isometric|vortices|vortex|photo)", re.I)
+
+
+def is_2d(bench: dict[str, Any]) -> bool:
+    """Is the benchmark a 1D or 2D problem (its dimension field)?"""
+    return bool(_2D.search(_text(bench.get("dimension")))) if _filled(bench.get("dimension")) else False
+
+
+def rank_of(source: str | None, *, checked: bool = True, two_d: bool = False) -> float:
+    """How good a source of the geometry picture is, best first: the
+    authors' own (0), the benchmark repository or the source code (1), an
+    openly licensed cited paper (2), a drawing made from the metadata (3) --
+    it shows this benchmark's own domain, in its dimension -- and Wikimedia
+    Commons last (4), as it shows the problem in general (often in 3D).
+    `checked` and `two_d` are kept for callers; they no longer change the rank."""
+    if source == "user":
+        return 0
+    if source in ("repository", "code"):
+        return 1
+    if source == "paper":
+        return 2
+    if source == "drawing":
+        return 3
+    if source == "wikimedia":
+        return 4
+    return 6
+
+
+def picture_rank(bench: dict[str, Any]) -> float:
+    """The rank of the picture the benchmark has now; infinity without one.
+    A picture a person named (geometry_figure not from the lookup) is 0."""
+    if not _filled(bench.get("geometry_figure")):
+        return math.inf
+    found = (bench.get("_lookup") or {}).get("geometry_figure")
+    if not found:
+        return 0
+    return rank_of(_text(bench.get("geometry_image_source")) or None,
+                   checked=found.get("checked") != "no length checked", two_d=is_2d(bench))
+
+
 def lookup_geometry(bench: dict[str, Any], *, out_dir: Path | None = None, stem: str = "benchmark",
                     sources: tuple[str, ...] = SOURCES, repository: Path | None = None,
                     implementation: Path | None = None, doi: str | None = None, email: str | None = None,
                     lang: str = "en", article: str | None = None, image: str | None = None,
+                    user_picture: dict[str, Any] | None = None,
                     refresh: bool = False, fetch: Fetch = fetch_json, fetch_bytes=None,
                     drawer: Callable[..., dict[str, Any]] | None = None,
                     log: Callable[[str], None] = print) -> list[str]:
-    """Find the geometry picture, best source first (the benchmark
-    repository, the cited paper if openly licensed, a drawing made from the
-    metadata, Wikipedia), keep a copy
-    as <stem>_geometry.<ext> in out_dir (named in geometry_figure) and note
+    """Find the geometry picture, best source first: one the authors name
+    (user_picture: {"path" or "url", "credit", "license"}), the benchmark
+    repository or the source code, the cited paper if openly licensed, a
+    drawing made from the metadata, Wikipedia. A picture the benchmark
+    already has is replaced only by one from a better source (refresh: also
+    by the same rank; never a person's own). Keeps a copy as
+    <stem>_geometry.<ext> in out_dir (named in geometry_figure) and notes
     where it is from. Returns the keys written."""
     from metadata import geometry as geo
 
     fetch_bytes = fetch_bytes or geo.fetch_bytes
     written: list[str] = []
-    forced = bool(image)
-    if not forced and not _may_write(bench, "geometry_figure", refresh):
-        if "geometry_figure" not in (bench.get("_lookup") or {}):
-            log("  geometry: a picture of your own is named in geometry_figure; nothing looked up")
+    two_d = is_2d(bench)
+    current = picture_rank(bench)
+    forced = bool(image) or bool(user_picture)
+    if not forced and current == 0:
+        log("  geometry: a picture of your own is named in geometry_figure; nothing looked up")
         return written
+    better_than = math.inf if refresh else current  # a candidate must rank below this
+    if current < math.inf and not refresh:
+        log(f"  geometry: the benchmark has a picture from the {SOURCE_NAMES.get(_text(bench.get('geometry_image_source')), 'lookup')}; "
+            "only a better source replaces it")
     topic = _topic(bench)
     pick = None
-    unchecked = None  # a drawing whose sizes could not be checked
-    if forced:
+    fallback = None  # a picture ranked below a later source: used only if nothing better comes
+    if user_picture:
+        pick = _user_candidate(user_picture, repository=repository, implementation=implementation, log=log)
+        if not pick:
+            return written
+    elif image:
         pick = image_by_file(image, fetch=fetch, log=log)
         if not pick:
             log(f"  Wikimedia Commons: no file {image!r} the platform may use")
             return written
     for source in ([] if forced else sources):
+        if rank_of(source, two_d=two_d) >= better_than:
+            continue  # cannot be better than what the benchmark has
         try:
             if source == "repository":
                 cands = []
                 root = repository or _git_root(implementation)
-                if root:
-                    lic = geo.repository_license(root)
-                    cands = geo.repository_candidates(root, repo_url=_text(bench.get("repository")) or None,
-                                                      license=lic, topic=topic,
-                                                      extra_roots=[implementation] if implementation else [])
+                code_root = Path(implementation) if implementation else None
+                if root or code_root:
+                    cands = geo.repository_candidates(
+                        root, repo_url=_text(bench.get("repository")) or None,
+                        license=geo.repository_license(root) if root else None, topic=topic, two_d=two_d,
+                        code_root=code_root, code_license=geo.repository_license(_git_root_any(code_root) or code_root)
+                        if code_root else None)
                 elif _filled(bench.get("repository")):
                     cands = geo.remote_repository_candidates(_text(bench["repository"]), fetch=fetch,
                                                              fetch_bytes=fetch_bytes, topic=topic)
                 if not cands:
-                    log("  repository: no picture of the set-up in its README or documentation")
+                    log("  repository and source code: no picture of the set-up in their documentation")
             elif source == "paper":
                 pub = bench.get("publication") if isinstance(bench.get("publication"), dict) else {}
                 cands = geo.paper_candidates(
                     doi or geo.find_doi(_text(pub.get("id"))) or geo.find_doi(_text(bench.get("source_description"))),
                     _text(pub.get("label")) or None, email=email or geo.default_email(), fetch=fetch,
-                    fetch_bytes=fetch_bytes, topic=topic, log=log)
+                    fetch_bytes=fetch_bytes, topic=topic, two_d=two_d, log=log)
             elif source == "drawing":
                 cands, w = drawing_candidates(bench, repository=repository or _git_root(implementation),
                                               implementation=implementation, drawer=drawer, refresh=refresh, log=log)
@@ -421,63 +485,113 @@ def lookup_geometry(bench: dict[str, Any], *, out_dir: Path | None = None, stem:
             else:
                 cands, w = wikimedia_candidates(bench, lang=lang, article=article, refresh=refresh,
                                                 fetch=fetch, log=log)
+                if two_d:
+                    flat = [c for c in cands if _SHOWS_2D.search(f"{c['file']} {c.get('description', '')}")
+                            and not _SHOWS_3D.search(f"{c['file']} {c.get('description', '')}")]
+                    if cands and not flat:
+                        log("  Wikimedia Commons: the article's pictures are not 2D, and this is a 2D problem")
+                    cands = flat
                 written += w
         except (LookupError_, geo.SourceError) as exc:
             log(f"  {source}: could not be reached ({exc})")
             continue
         for cand in cands:
+            rank = rank_of(cand["source"], checked=bool(cand.get("checked", True)), two_d=two_d)
+            if rank >= better_than:
+                continue
             try:
                 cand["bytes"], cand["suffix"] = geo.picture_bytes(cand, fetch_bytes=fetch_bytes)
             except (geo.SourceError, OSError) as exc:
                 log(f"  {source}: {cand['file']} skipped ({exc})")
                 continue
-            if source == "drawing" and not cand.get("checked") and "wikimedia" in sources[sources.index(source):]:
-                # no size could be checked against the metadata: its scale is a guess, so an
-                # established picture is tried first, and the drawing only used if there is none
-                log("  drawing: no length could be checked against a value of the metadata; "
-                    "trying Wikipedia first")
-                unchecked = cand
+            later = [rank_of(s, two_d=two_d) for s in sources[sources.index(source) + 1:]]
+            if any(r < rank for r in later):
+                # e.g. a drawing none of whose sizes could be checked (3D problem): try the rest first
+                log("  drawing: no length could be checked against a value of the metadata; trying Wikipedia first")
+                fallback = fallback or cand
                 break
             pick = cand
             break
         if pick:
             break
-    if not pick and unchecked is not None:
-        pick = unchecked
+    if not pick and fallback is not None:
+        pick = fallback
         log("  drawing: used, though its sizes are not checked against the metadata")
     if not pick:
-        log("  geometry: no picture found; geometry_figure stays empty")
+        log("  geometry: nothing better found; the picture stays as it is" if current < math.inf
+            else "  geometry: no picture found; geometry_figure stays empty")
         return written
     if "bytes" not in pick:
         try:
             pick["bytes"], pick["suffix"] = geo.picture_bytes(pick, fetch_bytes=fetch_bytes)
         except (geo.SourceError, OSError) as exc:
-            log(f"  geometry: {pick['file']} could not be downloaded ({exc})")
+            log(f"  geometry: {pick['file']} could not be read ({exc})")
             return written
     name = geo.save_picture(pick["bytes"], pick["suffix"], out_dir or Path("."), stem)
-    info = {"source": {"repository": "benchmark repository", "paper": "cited paper",
-                       "drawing": "drawing from the metadata", "wikimedia": "Wikimedia Commons"}[pick["source"]],
-            "file": pick["file"],
+    info = {"source": SOURCE_NAMES[pick["source"]], "file": pick["file"],
             "article": pick.get("article"), "score": pick.get("score"),
             "checked": (", ".join(pick["checked"]) if pick.get("checked") else "no length checked")
             if pick["source"] == "drawing" else None}
+    replaced = current < math.inf
     bench["geometry_figure"] = name
     _note(bench, "geometry_figure", **info)
     written.append("geometry_figure")
+    reviewed = bench.get("_reviewed") or []
     for key, attr in GEOMETRY_FIELDS.items():
         value = pick.get(attr) or ""
         if bench.get(key) != value:
             bench[key] = value if value else platform.placeholder(_spec(key))
             written.append(key)
         _note(bench, key, **info)
-    if pick.get("description") and (forced or _may_write(bench, "geometry_caption", refresh)) \
-            and ("geometry_caption" in (bench.get("_lookup") or {}) or not _filled(bench.get("geometry_caption"))):
+        if key in reviewed:
+            reviewed.remove(key)  # a new picture: to check again
+    if "geometry_figure" in reviewed:
+        reviewed.remove("geometry_figure")
+    caption_from_lookup = "geometry_caption" in (bench.get("_lookup") or {})
+    if pick.get("description") and (caption_from_lookup or not _filled(bench.get("geometry_caption"))):
         bench["geometry_caption"] = first_sentence(pick["description"])
         _note(bench, "geometry_caption", **info)
         written.append("geometry_caption")
     log(f"  geometry: {pick['credit']} ({pick.get('license') or 'license of the repository'}"
-        + (f", {pick['author']}" if pick.get("author") else "") + f") -> {name}")
+        + (f", {pick['author']}" if pick.get("author") else "") + f") -> {name}"
+        + (" (replaces the earlier picture, from a lower-ranked source)" if replaced else ""))
     return list(dict.fromkeys(written))
+
+
+def _user_candidate(spec: dict[str, Any], *, repository: Path | None, implementation: Path | None,
+                    log: Callable[[str], None]) -> dict[str, Any] | None:
+    """The picture the run config names (geometry_picture): a file or a web address."""
+    from metadata import geometry as geo
+
+    where = str(spec.get("path") or spec.get("url") or "").strip()
+    if not where:
+        return None
+    root = repository or _git_root(implementation)
+    license = spec.get("license") or (geo.repository_license(root) if root else None) or ""
+    cand = {"source": "user", "file": Path(where).name if not where.startswith("http") else where,
+            "url": where if where.startswith("http") else "", "page": spec.get("page") or (where if where.startswith("http") else ""),
+            "author": spec.get("author") or "", "license": license, "license_url": spec.get("license_url") or "",
+            "credit": spec.get("credit") or "Provided by the benchmark's authors",
+            "description": spec.get("caption") or "", "score": None, "data": None}
+    if not where.startswith("http"):
+        path = Path(where).expanduser()
+        if not path.is_file():
+            log(f"  geometry: the picture named in the run config is not there: {path}")
+            return None
+        cand["path"] = path
+    elif not where.startswith("https://"):
+        log("  geometry: the picture named in the run config must be a file or an https address")
+        return None
+    return cand
+
+
+def _git_root_any(path: Path | None) -> Path | None:
+    p = Path(path).resolve() if path else None
+    while p and p != p.parent:
+        if (p / ".git").exists():
+            return p
+        p = p.parent
+    return None
 
 
 _MESH_WORDS = re.compile(r"(\[Grid\]|gmsh|blockMesh|mesh|Radial|Cells|Point\(|Circle\(|Rectangle|Polygon|"
@@ -679,7 +793,8 @@ def run(block: dict[str, Any], *, geometry: bool = True, tags: bool = True, lang
         out_dir: Path | None = None, stem: str = "benchmark", sources: tuple[str, ...] = SOURCES,
         repository: Path | None = None, implementation: Path | None = None, doi: str | None = None,
         email: str | None = None, fetch: Fetch = fetch_json, fetch_bytes=None,
-        drawer: Callable[..., dict[str, Any]] | None = None, log: Callable[[str], None] = print) -> list[str]:
+        drawer: Callable[..., dict[str, Any]] | None = None, user_picture: dict[str, Any] | None = None,
+        log: Callable[[str], None] = print) -> list[str]:
     """Look up what can be looked up for the block's benchmark, in place.
     Returns the paths written ('benchmark.<key>'). An unreachable source is
     reported and skipped."""
@@ -689,7 +804,7 @@ def run(block: dict[str, Any], *, geometry: bool = True, tags: bool = True, lang
         written += lookup_geometry(bench, out_dir=out_dir, stem=stem, sources=sources, repository=repository,
                                    implementation=implementation, doi=doi, email=email, lang=lang,
                                    article=article, image=image, refresh=refresh, fetch=fetch,
-                                   fetch_bytes=fetch_bytes, drawer=drawer, log=log)
+                                   fetch_bytes=fetch_bytes, drawer=drawer, user_picture=user_picture, log=log)
     if tags:
         try:
             written += lookup_tags(bench, refresh=refresh, fetch=fetch, log=log)

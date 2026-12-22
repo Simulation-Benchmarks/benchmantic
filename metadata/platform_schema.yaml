@@ -50,15 +50,15 @@ layers:
     - {key: vv_type,             label: Verification or validation,    type: enum,   source: llm,  values: [verification, validation], required: true,
        help: "verification: results are compared with an exact or manufactured solution. validation: they are compared with measurements."}
     - {key: research_field,      label: Research field,                         type: text,   source: llm,  required: true,
-       help: "The research field the benchmark belongs to. Example: Fluid mechanics"}
+       help: "The research field the benchmark belongs to. A tag: at most three words, no brackets; details go into the meaning (tag_meanings). Example: Fluid mechanics"}
     - {key: governing_equations, label: Governing equations,           type: text,   source: llm,
-       help: "The equations the simulations solve. Example: Incompressible Navier-Stokes equations"}
+       help: "The equations the simulations solve, as a short name. A tag: at most three words, no brackets; details go into the meaning (tag_meanings). Example: Navier-Stokes"}
     - {key: regime,              label: Regime,                        type: list,   source: llm,
-       help: "The physical regime, comma-separated. Example: Laminar, Steady state"}
+       help: "The physical regime, comma-separated, each a tag. A tag: at most three words, no brackets; details go into the meaning (tag_meanings). Example: Laminar, Steady, Incompressible"}
     - {key: dimension,           label: Dimension,                     type: enum,   source: llm,  values: [1D, 2D, 3D],
        help: "The spatial dimension of the model: 1D, 2D or 3D."}
     - {key: study_type,          label: Study type,                    type: list,   source: llm,
-       help: "What the comparison looks at, comma-separated. Example: Mesh convergence"}
+       help: "What the comparison looks at, comma-separated, each a tag. A tag: at most three words, no brackets; details go into the meaning (tag_meanings). Example: Mesh convergence"}
     - {key: tag_meanings,        label: Meaning of the tags,           type: table,  source: llm,  columns: [tag, meaning, term, vocabulary, link, iri],
        help: "One row per tag above (verification/validation, research field, governing equations, regime, study type, keywords): the term and one sentence explaining it. Leave term, vocabulary, link and iri empty: `platform_metadata.py lookup` fills them with the matching term of the TIB Terminology Service (terminology.tib.eu). Example: Laminar | Smooth, layered flow without turbulence, typical of low Reynolds numbers"}
     - {key: keywords,            label: Keywords,                      type: list,   source: config,      from: repository.keywords}
@@ -75,8 +75,8 @@ layers:
        help: "The Wikipedia article about the problem. Found by `platform_metadata.py lookup` from the title and the other names. Example: https://en.wikipedia.org/wiki/Taylor%E2%80%93Couette_flow"}
     - {key: geometry_figure,     label: Geometry picture (file),       type: file,   source: human, ai: false,
        help: "File name of the geometry picture next to the general metadata file (benchmark/<version>/); it goes into each result's RO-Crate. `platform_metadata.py lookup` keeps a copy of the picture it finds there; for a drawing of your own, put it there and write its name (and clear the fields below). Example: rotating_cylinders_geometry.svg"}
-    - {key: geometry_image_source, label: "Geometry picture: from",    type: enum,   source: lookup, ai: false, values: [repository, paper, drawing, wikimedia],
-       help: "Where the picture comes from: the benchmark repository, the cited paper (openly licensed only), a drawing benchmantic made from the metadata, or Wikimedia Commons. Found by `platform_metadata.py lookup`, in that order."}
+    - {key: geometry_image_source, label: "Geometry picture: from",    type: enum,   source: lookup, ai: false, values: [user, repository, code, paper, drawing, wikimedia],
+       help: "Where the picture comes from, best first: named by the authors (geometry_picture in the run config), the benchmark repository or the source code, the cited paper (openly licensed only), a drawing benchmantic made from the metadata, Wikimedia Commons. A later run replaces it only with a picture from a better source."}
     - {key: geometry_drawing,    label: "Geometry drawing (description)", type: object, source: llm, ai: false,
        help: "The description the geometry drawing is made from (shapes, dimensions, labels, in the benchmark's units; see metadata/drawing.py). Written by the LLM from the metadata and the mesh code, checked against them. Edit it here, then redraw: platform_metadata.py lookup <dataset> --sources drawing --refresh"}
     - {key: geometry_image_credit, label: "Geometry picture: what it is", type: text, source: lookup, ai: false,

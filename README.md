@@ -265,6 +265,15 @@ the published image.
 
 ## For the model validation platform
 
+**In one step**, `workflow.py --config <run config> --platform` does, in this
+order: the platform fields from the run; the benchmark fields the benchmark
+repository's **general metadata already has** -- kept as they are, so nothing
+there is proposed or looked up again (the checkout is found next to benchmantic
+by the repository's address, or give `repository: {path: ...}` in the run
+config); the LLM's proposals for what is still empty; the lookup (geometry
+picture, tags' terms) for what is still empty; then **the review opens in your
+browser** (Save, then close the page; `--no-review-page` to skip; never in CI).
+
 `workflow.py --platform` (or `platform: true` in the run config) also adds to
 `<name>_dataset.jsonld` what the model validation platform
 ([benchmark-dashboard](https://github.com/Simulation-Benchmarks/benchmark-dashboard))
@@ -334,9 +343,9 @@ skip; [`metadata/lookup.py`](metadata/lookup.py)):
      ([`metadata/drawing.py`](metadata/drawing.py)). Not an image from a
      generative model. The description is kept in `geometry_drawing`: edit it
      in the review and redraw with `lookup --sources drawing --refresh`.
-     A drawing counts here only if at least one labelled length was checked
-     against a value of the metadata; otherwise its scale is a guess, so
-     Wikipedia is tried first and the drawing is used only if that finds nothing.
+     It comes before Wikipedia: it shows this benchmark's own domain, in its
+     dimension (a 2D problem gets a 2D drawing). The review says which sizes
+     were checked against the metadata.
   4. **Wikipedia**: the problem's article (from the title and the other
      names) and a free picture on Wikimedia Commons it shows. Only files on
      Commons, never logos or portraits; CC BY / BY-SA / CC0, and public domain

@@ -358,3 +358,50 @@ def test_spdx_of_commons_and_paper_licenses():
     assert prepare_repository.spdx_of("CC0 1.0") == "CC0-1.0"
     assert prepare_repository.spdx_of("Public domain") == "LicenseRef-PublicDomain"
     assert prepare_repository.spdx_of("MIT") is None or prepare_repository.spdx_of("Apache-2.0") == "Apache-2.0"
+
+
+def test_the_repository_s_general_metadata_is_kept_not_made_again(tmp_path, outputs):
+    import shutil
+    import subprocess
+
+    import platform_metadata
+    repo = _repo(tmp_path, outputs)
+    plan = prepare_repository.prepare(outputs, repo, out=tmp_path / "for-repo")
+    for rel, _, _ in plan.files:  # as if the pull request were merged
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(plan.out / rel, repo / rel)
+    general_path = next(repo.glob("benchmark/*/*_metadata.jsonld"))
+    gdoc = json.loads(general_path.read_text())
+    gblock = platform.read_block(gdoc)
+    gblock["benchmark"].update(
+        geometry_figure="rc_geometry.svg", geometry_image_source="drawing",
+        tag_meanings=[{"tag": "Laminar", "meaning": "smooth", "term": "laminar", "vocabulary": "SWEET",
+                       "link": "https://terminology.tib.eu/ts/ontologies/sweet/terms?iri=x", "iri": "x"}],
+        _reviewed=["geometry_figure", "tag_meanings"])
+    platform.embed(gdoc, gblock)
+    general_path.write_text(json.dumps(gdoc))
+    (general_path.parent / "rc_geometry.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+
+    dataset = next(outputs.glob("*_dataset.jsonld"))
+    taken = platform_metadata.seed_from_repository(dataset, repo, quiet=True)
+    assert {"geometry_figure", "geometry_image_source", "tag_meanings"} <= set(taken)
+    bench = platform.read_block(json.loads(dataset.read_text()))["benchmark"]
+    assert bench["geometry_figure"] == "rc_geometry.svg"
+    assert {"geometry_figure", "tag_meanings"} <= set(bench["_reviewed"])
+    assert (outputs / "rc_geometry.svg").exists()
+    # so the lookup leaves the picture alone
+    from metadata import lookup
+    assert lookup.lookup_geometry(bench, out_dir=tmp_path, stem="x", fetch=lambda *a: pytest.fail("looked up"),
+                                  log=lambda m: None) == []
+
+    # found next to benchmantic by its address
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin",
+                    "https://github.com/Simulation-Benchmarks/rotating-cylinders.git"], check=True)
+    named = tmp_path / "rotating-cylinders"
+    repo.rename(named)
+    found = platform_metadata.find_repository("https://github.com/Simulation-Benchmarks/rotating-cylinders",
+                                              near=[tmp_path / "benchmantic"])
+    assert found == named.resolve()
+    assert platform_metadata.find_repository("https://github.com/Other/rotating-cylinders",
+                                             near=[tmp_path / "benchmantic"]) is None

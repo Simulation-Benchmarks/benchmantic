@@ -20,8 +20,22 @@ Takes every option of describe_benchmark.py, plus:
     --platform                      also add what the model validation platform shows
                                     to <name>_dataset.jsonld (platform_metadata.py)
     --no-platform-ai                with --platform: do not let the LLM propose the fields
-    --no-platform-lookup            with --platform: do not look up the geometry picture
-                                    (Wikipedia) and the tags' terms (TIB Terminology Service)
+    --no-platform-lookup            with --platform: do not look up the geometry picture and
+                                    the tags' terms (TIB Terminology Service)
+    --no-review-page                do not open the review in the browser at the end (it opens
+                                    by itself in a terminal; never in CI)
+
+Your own picture of the geometry goes into the run config (always used, never replaced):
+    geometry:
+      picture: docs/annulus.svg     # relative to the run config, or an https address
+      credit: Sketch of the 2D cross-section     # optional
+      license: CC-BY-4.0                          # optional (default: the repository's)
+
+With --platform, in this order: the platform fields from the run (generate); the
+benchmark fields the repository's general metadata already has, kept as they are
+(the checkout is found next to benchmantic, or repository.path in the run config);
+the LLM's proposals for what is still empty; the lookup (geometry picture, tags'
+terms) for what is still empty; then the review.
     --platform-previous PATH        a dataset file whose filled-in platform fields to
                                     keep, e.g. the benchmark repository's copy (default:
                                     the one in outputs/<software-name>/ before this run)
@@ -63,6 +77,7 @@ def main(argv: list[str] | None = None) -> None:
     extra_ap.add_argument("--platform-previous", type=Path, default=None)
     extra_ap.add_argument("--no-platform-ai", action="store_true")
     extra_ap.add_argument("--no-platform-lookup", action="store_true")
+    extra_ap.add_argument("--no-review-page", action="store_true")
 
     db_parser = describe_benchmark.build_arg_parser()
 
@@ -84,6 +99,7 @@ def main(argv: list[str] | None = None) -> None:
     # metadata (what people filled in) to merge back afterwards
     want_platform = extra_args.platform or extra_args.platform_previous
     previous_platform = None
+    repository = None  # the benchmark repository's checkout, if found
     platform_snapshots: dict[Path, dict] = {}
     if want_platform:
         if extra_args.platform_previous:
@@ -135,14 +151,22 @@ def main(argv: list[str] | None = None) -> None:
             if previous_platform is None:
                 previous_platform = platform_snapshots.get(dataset_path.resolve())
             module_dir = (getattr(build_args, "build_stats", None) or {}).get("module_dir")
+            implementation = Path(module_dir) if module_dir else None
             platform_metadata.generate(
                 benchmark_path, config=run_config, dataset=dataset_path, previous=previous_platform,
                 software_name=getattr(build_args, "software_name", None) or benchmark_path.parent.name,
-                implementation=Path(module_dir) if module_dir else None,
+                implementation=implementation,
             )
+            # 1. what the benchmark repository's general metadata already has is kept, not made again
+            repository = _benchmark_repository(run_config, dataset_path, implementation)
+            if repository:
+                print(f"Benchmark repository: {repository}")
+                platform_metadata.seed_from_repository(dataset_path, repository)
+            else:
+                print("Benchmark repository: no checkout found next to benchmantic (set repository.path in the "
+                      "run config); its general metadata is not taken over, its docs are read on GitHub.")
+            # 2. the LLM proposes what is still empty
             if not extra_args.no_platform_ai:
-                module_dir = (getattr(build_args, "build_stats", None) or {}).get("module_dir")
-                implementation = Path(module_dir) if module_dir else None
                 try:
                     platform_metadata.fill_with_ai(
                         dataset_path, implementation=implementation,
@@ -153,11 +177,12 @@ def main(argv: list[str] | None = None) -> None:
                     )
                 except (RuntimeError, ValueError) as exc:
                     print(f"The LLM could not propose the platform fields ({exc}); they stay placeholders.")
+            # 3. the geometry picture and the tags' terms: after the LLM, which proposes the other
+            #    names and tags the lookup searches for; only what is still empty
             if not extra_args.no_platform_lookup:
-                # after the LLM: it proposes the other names and tags the lookup searches for
-                module_dir = (getattr(build_args, "build_stats", None) or {}).get("module_dir")
                 platform_metadata.run_lookup(
-                    dataset_path, implementation=Path(module_dir) if module_dir else None,
+                    dataset_path, implementation=implementation, repository=repository,
+                    user_picture=_user_picture(run_config, config_path),
                     draw=not extra_args.no_platform_ai,
                     provider=getattr(build_args, "provider", None), model=getattr(build_args, "model", None))
 
@@ -176,11 +201,11 @@ def main(argv: list[str] | None = None) -> None:
             xlsx = None
             print(exc)
         if not os.environ.get(review_table.REBUILD_ENV):
-            print(f"\n=== review ===\nCheck the LLM's answers and fill in what is missing, in one of two ways:\n"
+            print(f"\n=== review ===\nCheck the LLM's answers and what was looked up, and fill in what is missing:\n"
                   f"  in the browser:  python3 review_table.py open {output_dir}\n"
                   + (f"  in Excel:        open {xlsx}, then  python3 review_table.py apply {xlsx}\n" if xlsx else "")
                   + f"Then, for an existing benchmark repository:\n"
-                  f"  python3 prepare_repository.py {output_dir} --repository <its clone> --version <x.y.z>\n")
+                  f"  python3 prepare_repository.py {output_dir} --repository {repository or '<its clone>'}\n")
 
     exit_code = 0
     if not extra_args.skip_check:
@@ -190,7 +215,48 @@ def main(argv: list[str] | None = None) -> None:
             check_argv += ["--semantic-benchmark-src", str(extra_args.semantic_benchmark_src)]
         exit_code = verify_description.run(verify_description.build_arg_parser().parse_args(check_argv))
 
+    # the review opens by itself in a terminal run (not in CI, not in a rebuild after the review)
+    if stats.get("module_dir") and not extra_args.no_review_page and not os.environ.get(review_table.REBUILD_ENV) \
+            and sys.stdin.isatty() and sys.stdout.isatty():
+        print("\n=== review (in your browser; Save, then close the page to finish) ===")
+        import review_server
+        review_server.serve(benchmark_path.parent, open_browser=True)
+
     sys.exit(exit_code)
+
+
+def _user_picture(run_config: dict, config_path: Path | None) -> dict | None:
+    """The run config's own picture of the geometry:
+
+        geometry:
+          picture: docs/annulus.svg        # a file (relative to the run config) or an https address
+          credit: Sketch by J. Smith       # optional: written under it
+          license: CC-BY-4.0               # optional (default: the repository's)
+    """
+    geo = run_config.get("geometry") if isinstance(run_config.get("geometry"), dict) else {}
+    where = geo.get("picture")
+    if not where:
+        return None
+    where = str(where)
+    if "://" not in where and not Path(where).expanduser().is_absolute() and config_path:
+        where = str((Path(config_path).resolve().parent / Path(where).expanduser()).resolve())
+    return {"path": where if "://" not in where else None, "url": where if "://" in where else None,
+            "credit": geo.get("credit"), "license": geo.get("license"), "author": geo.get("author"),
+            "caption": geo.get("caption")}
+
+
+def _benchmark_repository(run_config: dict, dataset_path: Path, implementation: Path | None) -> Path | None:
+    """The benchmark repository's checkout: repository.path in the run config,
+    else found next to benchmantic by the repository's address."""
+    repo_cfg = run_config.get("repository") if isinstance(run_config.get("repository"), dict) else {}
+    if repo_cfg.get("path"):
+        path = Path(repo_cfg["path"]).expanduser()
+        return path.resolve() if (path / "benchmark").is_dir() else None
+    block = platform_metadata.read_block(dataset_path) or {}
+    url = (block.get("benchmark") or {}).get("repository") or repo_cfg.get("url")
+    return platform_metadata.find_repository(
+        url if isinstance(url, str) else None,
+        near=[SCRIPT_DIR, Path.cwd()] + ([implementation] if implementation else []))
 
 
 if __name__ == "__main__":

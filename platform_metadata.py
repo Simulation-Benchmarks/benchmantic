@@ -193,12 +193,99 @@ def fill_with_ai(dataset: Path, *, implementation: Path | None = None, provider:
     return filled
 
 
+
+# --------------------------------------------------------------------------
+# the benchmark repository: found next to benchmantic, its general metadata kept
+
+
+def find_repository(url: str | None, *, near: list[Path] = ()) -> Path | None:
+    """The local checkout of the benchmark repository `url` (e.g.
+    https://github.com/Simulation-Benchmarks/rotating-cylinders): a git
+    checkout with a benchmark/ folder whose origin is that repository, in or
+    next to the folders `near` (benchmantic's folder, the working folder, the
+    implementation's checkout)."""
+    import re
+    import subprocess
+
+    m = re.search(r"github\.com[:/]([^/]+)/([^/#?\s]+?)(?:\.git)?/?$", str(url or ""))
+    if not m:
+        return None
+    full, name = f"{m.group(1)}/{m.group(2)}".lower(), m.group(2)
+    seen: set[Path] = set()
+    for base in near:
+        if not base:
+            continue
+        base = Path(base).resolve()
+        for cand in (base, base / name, base.parent / name, base.parent.parent / name):
+            if cand in seen or not (cand / "benchmark").is_dir() or not (cand / ".git").exists():
+                continue
+            seen.add(cand)
+            try:
+                origin = subprocess.run(["git", "-C", str(cand), "remote", "get-url", "origin"],
+                                        capture_output=True, text=True, timeout=10).stdout
+            except (OSError, subprocess.SubprocessError):
+                continue
+            if full in origin.lower().replace(".git", ""):
+                return cand
+    return None
+
+
+def seed_from_repository(dataset: Path, repo: Path, *, quiet: bool = False) -> list[str]:
+    """Take the benchmark fields the repository's general metadata already
+    has (benchmark/<version>/<name>_metadata.jsonld) into this run's dataset
+    file, where they are still empty -- so neither the LLM nor the lookup makes
+    them again (the geometry picture, the tags' terms, what was reviewed).
+    The picture it names is copied next to the dataset file. Returns the keys."""
+    import re
+    import shutil
+
+    from prepare_repository import _existing_platform_files
+
+    generals = [(rel, ob) for rel, _, ob in _existing_platform_files(repo)
+                if ob.get("scope") == "benchmark" and rel.startswith("benchmark/")]
+    if not generals:
+        return []
+
+    def version(rel: str) -> tuple:
+        return tuple(int(x) if x.isdigit() else 0 for x in re.split(r"[.-]", rel.split("/")[1]))
+    rel, general = max(generals, key=lambda g: version(g[0]))
+    gb = general.get("benchmark") or {}
+    doc, block = _load_dataset(dataset)
+    nb = block.setdefault("benchmark", {})
+    taken = []
+    for spec in platform.load_schema()["layers"]["benchmark"]:
+        key = spec["key"]
+        value = gb.get(key)
+        if value in (None, "", []) or platform.is_placeholder(value):
+            continue
+        if key in nb and nb[key] not in (None, "", []) and not platform.is_placeholder(nb[key]):
+            continue
+        nb[key] = value
+        for meta in ("_ai", "_lookup"):
+            if key in (gb.get(meta) or {}):
+                nb.setdefault(meta, {})[key] = gb[meta][key]
+        if key in (gb.get("_reviewed") or []) and key not in nb.setdefault("_reviewed", []):
+            nb["_reviewed"].append(key)
+        taken.append(key)
+    picture = gb.get("geometry_figure")
+    if isinstance(picture, str) and not platform.is_placeholder(picture):
+        source = repo / Path(rel).parent / picture
+        if source.is_file() and not (dataset.parent / picture).exists():
+            shutil.copy2(source, dataset.parent / picture)
+    if taken:
+        _save_dataset(dataset, doc, block)
+    if not quiet:
+        print(f"From {repo.name}/{rel}: {len(taken)} benchmark field(s) already there, kept "
+              f"(not proposed or looked up again)" + (f": {', '.join(taken)}" if taken else ""))
+    return taken
+
+
 def run_lookup(dataset: Path, *, geometry: bool = True, tags: bool = True, lang: str = "en",
                article: str | None = None, image: str | None = None, refresh: bool = False,
                repository: Path | None = None, implementation: Path | None = None, doi: str | None = None,
                email: str | None = None, sources: tuple[str, ...] | None = None,
                provider: str | None = None, model: str | None = None, draw: bool = True,
-               quiet: bool = False) -> list[str]:
+               user_picture: dict | None = None, quiet: bool = False) -> list[str]:
     """Find the geometry picture (the benchmark repository, the cited paper if
     openly licensed, Wikipedia) and the tags' terms (TIB Terminology Service);
     keep the picture next to the dataset file and write the fields into it
@@ -218,7 +305,8 @@ def run_lookup(dataset: Path, *, geometry: bool = True, tags: bool = True, lang:
     written = lookup.run(block, geometry=geometry, tags=tags, lang=lang, article=article, image=image,
                          refresh=refresh, out_dir=dataset.parent, stem=stem,
                          sources=tuple(sources or lookup.SOURCES), repository=repository,
-                         implementation=implementation, doi=doi, email=email, drawer=drawer, log=log)
+                         implementation=implementation, doi=doi, email=email, drawer=drawer,
+                         user_picture=user_picture, log=log)
     if written:
         _save_dataset(dataset, doc, block)
     if not quiet:
@@ -296,6 +384,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     lk.add_argument("--doi", default=None, help="The paper to take a figure from (default: the one the code cites).")
     lk.add_argument("--email", default=None, help="Your e-mail for Unpaywall, which finds open copies of papers (default: $UNPAYWALL_EMAIL).")
     lk.add_argument("--sources", default=None, help="Where to look, in order (default: repository,paper,wikimedia).")
+    lk.add_argument("--picture", default=None, help="Your own picture of the geometry (a file or an https address): "
+                    "always used, never replaced.")
+    lk.add_argument("--picture-credit", default=None, help="With --picture: what to write under it.")
+    lk.add_argument("--picture-license", default=None, help="With --picture: its license (default: the repository's).")
     lk.add_argument("--no-llm", action="store_true", help="Do not ask the LLM to describe a drawing (a description already in geometry_drawing is still drawn).")
     lk.add_argument("--provider", default=None, help="LLM provider for the drawing (as for `ai`).")
     lk.add_argument("--model", default=None, help="LLM model for the drawing.")
@@ -337,7 +429,9 @@ def main(argv: list[str] | None = None) -> None:
                    article=args.wikipedia, image=args.image, refresh=args.refresh, repository=args.repository,
                    implementation=args.implementation, doi=args.doi, email=args.email,
                    sources=tuple(x.strip() for x in args.sources.split(",")) if args.sources else None,
-                   provider=args.provider, model=args.model, draw=not args.no_llm)
+                   provider=args.provider, model=args.model, draw=not args.no_llm,
+                   user_picture={"path": args.picture, "credit": args.picture_credit,
+                                 "license": args.picture_license} if args.picture else None)
         sys.exit(0)
     if args.command == "form":
         _, block = _load_dataset(args.dataset_file)
