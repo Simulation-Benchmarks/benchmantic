@@ -27,7 +27,16 @@ class MetricCandidate:
     context: str = ""
 
 
-METRIC_KEY_PATTERN = re.compile(r'\\"([A-Za-z0-9_]+)\\"\s*:')
+#: A key in escaped JSON (\"key\":), or a Julia struct field's JSON name
+#: (StructUtils: json = (name = "key",)); either may end in its unit, "key[Pa]".
+METRIC_KEY_PATTERN = re.compile(r'\\"([A-Za-z0-9_]+(?:\[[^\]"]*\])?)\\"\s*:'
+                                r'|\bjson\s*=\s*\(\s*name\s*=\s*"([^"]+)"')
+
+
+def without_unit(key: str) -> str:
+    """'max_stress[Pa]' -> 'max_stress': the unit some codes add to a metric's
+    name. semantic-benchmark ignores it too when it reads the results."""
+    return re.sub(r"\s*\[[^\]]*\]$", "", key)
 
 
 def discover_metrics(text: str, context_chars: int = 100) -> list[MetricCandidate]:
@@ -39,7 +48,7 @@ def discover_metrics(text: str, context_chars: int = 100) -> list[MetricCandidat
     candidates: list[MetricCandidate] = []
     seen: set[str] = set()
     for m in METRIC_KEY_PATTERN.finditer(text):
-        key = m.group(1)
+        key = m.group(1) or m.group(2)
         if key in seen:
             continue
         seen.add(key)

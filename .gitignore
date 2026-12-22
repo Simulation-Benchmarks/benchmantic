@@ -38,6 +38,7 @@ Thumbs.db
 
 .benchmantic_corrections.json
 .benchmantic/
+.benchmantic_repo_cache/
 .*_cache.json
 .benchmantic_outputs.json
 .semantic_links_cache.json

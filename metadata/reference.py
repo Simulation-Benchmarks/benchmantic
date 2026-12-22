@@ -30,6 +30,7 @@ from rdflib import RDF, RDFS, Graph, Literal, Namespace, URIRef
 M4I = Namespace("http://w3id.org/nfdi4ing/metadata4ing#")
 OBO = Namespace("http://purl.obolibrary.org/obo/")
 HAS_PART = OBO.BFO_0000051
+WD_USES = URIRef("http://www.wikidata.org/entity/P2283")
 DCTERMS_DESCRIPTION = URIRef("http://purl.org/dc/terms/description")
 SCHEMA_DESCRIPTION = URIRef("https://schema.org/description")
 
@@ -41,6 +42,9 @@ class ReferenceBenchmark:
     parameters: dict[str, dict[str, Any]] = field(default_factory=dict)   # name -> unit/quantityKind/datatype/description
     configurations: list[dict[str, Any]] = field(default_factory=list)   # {"id", "label", "values": {name: value}}
     metrics: dict[str, dict[str, Any]] = field(default_factory=dict)      # label -> unit/quantityKind/description
+    #: (IRI, label) of the research problem and the mathematical model, when linked (MaRDI)
+    problem: tuple[str, str | None] | None = None
+    model: tuple[str, str | None] | None = None
 
     def summary(self) -> str:
         return (f"{len(self.parameters)} parameters, {len(self.configurations)} configuration(s), "
@@ -105,6 +109,11 @@ def load_reference(path: Path) -> ReferenceBenchmark:
     if benchmark is None:
         raise SystemExit(f"Error: {path} has no m4i:Benchmark node -- is it a benchmark description?")
     ref = ReferenceBenchmark(path=path, label=str(graph.value(benchmark, RDFS.label) or "") or None)
+    for name, predicate in (("problem", M4I.investigates), ("model", WD_USES)):
+        node = graph.value(benchmark, predicate)
+        if node is not None and "portal.mardi4nfdi.de" in str(node):
+            node_label = graph.value(node, RDFS.label)
+            setattr(ref, name, (str(node), str(node_label) if node_label else None))
 
     for pset in sorted(graph.objects(benchmark, M4I.hasParameterSet), key=str):
         # each part's value(s); a part with several values makes the set a
@@ -142,11 +151,13 @@ def load_reference(path: Path) -> ReferenceBenchmark:
         label = str(graph.value(pset, RDFS.label) or ident or "")
         by_iri = sorted(choices, key=lambda c: c[2])           # the expansion order (part IRIs)
         combinations = list(itertools.product(*(options for _, options, _ in by_iri)))
+        varying = [name for name, options, _ in choices if len(options) > 1]
         for index, combination in enumerate(combinations, start=1):
             chosen = {name: value for (name, _, _), value in zip(by_iri, combination)}
             ref.configurations.append({
                 "id": base_id if len(combinations) == 1 else f"{base_id}--{index}",
-                "label": label if len(combinations) == 1 else f"{label} ({index}/{len(combinations)})",
+                "label": label if len(combinations) == 1
+                         else ", ".join(f"{name} {chosen[name]}" for name in varying),
                 "values": {name: chosen[name] for name, _, _ in choices},   # in the file's order
             })
 
@@ -224,7 +235,8 @@ def discover_reference(docs_root: Path, benchmark_label: str | None, software_sl
 
     1. in the repository (a JSON-LD file with an m4i:Benchmark and parameter
        sets, e.g. benchmark/1.0.0/minimal-configurations.json); with several,
-       one whose name matches the benchmark, else the highest version folder;
+       one whose name matches the benchmark, in the highest version folder, with
+       the most configurations;
     2. among benchmantic's earlier outputs for another software with the same
        benchmark name (outputs/<software>/*_benchmark.jsonld).
 
@@ -234,7 +246,8 @@ def discover_reference(docs_root: Path, benchmark_label: str | None, software_sl
     if repo:
         named = [(p, r) for p, r in repo if _same_name(r.label, benchmark_label)]
         pool = named or repo
-        pool.sort(key=lambda pr: (("benchmark" in pr[0].parts), _version_key(pr[0])), reverse=True)
+        pool.sort(key=lambda pr: (("benchmark" in pr[0].parts), _version_key(pr[0].parent),
+                                  len(pr[1].configurations)), reverse=True)
         chosen = pool[0]
         others = [p for p, _ in repo if p != chosen[0]]
         return chosen[1], "in the repository", others

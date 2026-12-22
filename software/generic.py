@@ -23,7 +23,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from metadata.metrics import METRICS_FILE_NAME, MetricCandidate, discover_metrics, discover_metrics_in_python
+from metadata.metrics import METRICS_FILE_NAME, MetricCandidate, discover_metrics, discover_metrics_in_python, without_unit
 from metadata.parameters import ParameterCandidate
 from snakefile.styles import get_style
 from software import param_files, sources
@@ -460,6 +460,8 @@ class GenericAdapter(SoftwareAdapter):
     def discover_metrics(self, module_dir: Path, repo_root: Path) -> list[MetricCandidate]:
         if self._section("metrics").get("from") == "variables":
             return self._variable_metrics(module_dir, repo_root)
+        if self._section("metrics").get("from") == "names":   # known, but not from code here
+            return [MetricCandidate(key=str(name)) for name in self._section("metrics").get("names") or []]
         found: list[MetricCandidate] = []
         seen: set[str] = set()
         files = self.metric_files(module_dir, repo_root)
@@ -467,6 +469,7 @@ class GenericAdapter(SoftwareAdapter):
             text = read_text(path)
             batch = discover_metrics_in_python(text) if path.suffix == ".py" else discover_metrics(text)
             for c in batch:
+                c.key = without_unit(c.key)
                 if c.key not in seen:
                     seen.add(c.key)
                     found.append(c)

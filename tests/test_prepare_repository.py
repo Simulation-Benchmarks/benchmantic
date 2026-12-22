@@ -154,6 +154,18 @@ def test_mapped_onto_an_existing_description(tmp_path, outputs):
         prepare_repository.prepare(outputs, repo, version="2.0.0")
 
 
+
+def test_ci_keeps_the_other_description_of_a_version(tmp_path, outputs):
+    """Mapped onto the full configurations: CI that runs the minimal ones is not changed."""
+    repo = _repo(tmp_path, outputs)
+    full = repo / "benchmark/1.0.0/full.jsonld"
+    full.write_text((repo / "benchmark/1.0.0/old_description.jsonld").read_text())
+    name = next(outputs.glob("*_benchmark.jsonld")).name.replace("_benchmark.jsonld", "")
+    (outputs / f"{name}_mapping.json").write_text(json.dumps({
+        "software": "DuMux", "reference": {"file": str(full)}, "inputs": []}))
+    plan = prepare_repository.prepare(outputs, repo)
+    assert not any(f.startswith(".github/") for f, _, _ in plan.files)
+
 def _git(repo, *args):
     import subprocess
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()

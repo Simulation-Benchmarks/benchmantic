@@ -1508,7 +1508,7 @@ def _build_impl(args: argparse.Namespace) -> dict[str, Any]:
     executable_name, cmakelists_path = adapter.executable_name(module_dir, repo_root)
     if args.verbose and executable_name:
         print(f"Found executable target: {executable_name} (from {cmakelists_path})")
-    if not executable_name:
+    if not executable_name and adapter.run_settings.get("type") != "parameter_file":  # run by its command
         # Always shown, regardless of verbosity -- this is a warning the
         # reviewer may need to act on (pass --executable explicitly later),
         # not just diagnostic noise.
@@ -1573,6 +1573,10 @@ def _build_impl(args: argparse.Namespace) -> dict[str, Any]:
     else:
         ref_line = "No reference benchmark -- parameters are named from scratch"
     print(ref_line if args.verbose else f"  {'✓' if reference is not None else '○'} {ref_line}")
+    # described already (in its repository, or given), or defined by this run?
+    existing = reference is not None and not reference_source.startswith("from the earlier")
+    print("Existing benchmark: its description stays unchanged, only metadata is added" if existing
+          else "New benchmark: its description is written from the code")
 
     _print_step_header(2, "Select parameters")
 
@@ -1858,6 +1862,11 @@ def _build_impl(args: argparse.Namespace) -> dict[str, Any]:
         software_label=adapter.name,
         citation_cff=citation_cff,
     )
+    if reference is not None:  # its links, unless the run config names others
+        for link, dest in ((reference.problem, "research_problem"), (reference.model, "math_model")):
+            if link and not getattr(args, f"{dest}_id", None):
+                setattr(args, f"{dest}_id", link[0])
+                setattr(args, f"{dest}_label", getattr(args, f"{dest}_label", None) or link[1])
     apply_semantic_overrides(manifest, args, module_dir, benchmark_description)
     if reference is not None:
         cases = [(None, conf["id"]) for conf in reference.configurations]
@@ -1959,6 +1968,7 @@ def _build_impl(args: argparse.Namespace) -> dict[str, Any]:
         "rocrate_validation_passed": rocrate_passed,
         "outputs": outputs_selection,
         "mapping_notes": mapping_notes,
+        "existing_benchmark": existing,
         # for review_table.py: where the reviewed answers live, and the
         # selection to rebuild with after the review
         "module_dir": str(Path(module_dir).resolve()),

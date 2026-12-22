@@ -64,6 +64,8 @@ metrics:
                                      #   (python format); the workflow writes them to the file
   # values:                          # variables: {metric name: Python expression}; default:
   #   drag_coefficient_max: "max(C_D)"   # printed values, and arrays filled in a loop
+                                     # names: the metrics in `names:`, when the code that
+                                     #   writes them is not in the implementation's folder
   files: ["*.py"]                    # file name patterns ...
   subfolders: true                   # ... also in sub-folders
   parent_folder: false               # ... also in the folder above

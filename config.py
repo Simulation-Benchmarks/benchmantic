@@ -41,13 +41,13 @@ PLAIN_KEYS: dict[str, str] = {
 }
 #: Options only workflow.py has (its later steps); describe_benchmark.py
 #: skips them, so one run config works for both.
-WORKFLOW_ONLY = {"semantic_benchmark_src", "show_output", "skip_show", "skip_check"}
+WORKFLOW_ONLY = {"semantic_benchmark_src", "show_output", "skip_show", "skip_check", "source_code"}
 #: The plain key to name in messages about a missing option.
 PLAIN_NAME = {dest: key for key, dest in PLAIN_KEYS.items()}
 
 
 #: Settings that are paths: relative ones are looked for next to the config file too.
-RELATIVE_TO_CONFIG = ("module_dir", "software_description", "reference_benchmark")
+RELATIVE_TO_CONFIG = ("module_dir", "software_description", "reference_benchmark", "source_code")
 
 
 def translate(data: dict[str, Any], source: Path) -> dict[str, Any]:

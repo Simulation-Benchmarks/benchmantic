@@ -25,6 +25,10 @@ container: registry.example.org/my-benchmark:1.0   # the container image it runs
 # benchmantic looks for one itself; write `reference: none` to not use any.
 # reference: /path/to/benchmark/1.0.0/minimal-configurations.json
 
+# The simulation's code, if `implementation` is a benchmark repository's folder that only
+# holds the workflow running it (a folder or a link); the LLM reads it for the platform fields:
+# source_code: https://github.com/org/repo/tree/main/src/my-benchmark
+
 # llm_provider: claude                # the LLM: groq, claude, openai -- or, with no API key, claude-code
 #                                     # (your Claude plan) or codex (your ChatGPT plan). Default: the first with a key
 # llm_model: claude-sonnet-5-5        # which of its models (default: openai/gpt-oss-120b, claude-sonnet-5-5, gpt-4o)

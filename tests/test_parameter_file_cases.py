@@ -202,3 +202,30 @@ def test_a_reference_link_is_read_from_its_raw_form(monkeypatch):
     reference.fetch_reference("https://gitlab.com/group/project/-/blob/v1/ref.json")
     assert opened[-1] == "https://gitlab.com/group/project/-/raw/v1/ref.json"
     assert reference.fetch_reference("some/local.json") == Path("some/local.json")
+
+
+def test_metric_names_with_their_unit():
+    """"max_stress[Pa]" is the metric max_stress, as semantic-benchmark reads it."""
+    from metadata.metrics import without_unit
+
+    assert [without_unit(k) for k in ("max_stress[Pa]", "number_of_dofs[-]", "l2_error")] == [
+        "max_stress", "number_of_dofs", "l2_error"]
+
+
+def test_metric_names_of_julia_struct_fields():
+    from metadata.metrics import discover_metrics
+
+    text = '''@tags struct Metrics
+    ndofs::Int64 & (json = (name = "number_of_dofs[-]",),)
+    L2_error::Float64 & (json = (name = "l2_error[m]",),)
+end'''
+    assert [m.key for m in discover_metrics(text)] == ["number_of_dofs[-]", "l2_error[m]"]
+
+
+def test_configurations_of_a_sweep_are_named_by_what_varies():
+    from metadata.reference import load_reference
+
+    ref = load_reference(Path(__file__).parent / "fixtures" / "references" / "plate-with-hole-sweep.json")
+    labels = [c["label"] for c in ref.configurations]
+    assert len(set(labels)) == 8
+    assert all("element_size 0." in label and "load" not in label for label in labels)

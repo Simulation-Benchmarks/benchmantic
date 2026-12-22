@@ -158,7 +158,7 @@ def implementation_source_text(directory: Path | None, *, max_chars: int = 60_00
     return "\n".join(out)
 
 
-def fill_with_ai(dataset: Path, *, implementation: Path | None = None, provider: str | None = None,
+def fill_with_ai(dataset: Path, *, implementation: Path | None = None, source_code: Path | None = None, provider: str | None = None,
                  model: str | None = None, software_name: str | None = None,
                  schema_path: Path | None = None, verbose: bool = False, debug: bool = False,
                  allow_model_fallback: bool = True, quiet: bool = False) -> list[str]:
@@ -175,9 +175,11 @@ def fill_with_ai(dataset: Path, *, implementation: Path | None = None, provider:
         return []
     provider = inference.choose_provider(provider)
     source_text = implementation_source_text(implementation)
+    if source_code:  # the simulation's own code first: the request may be cut at the end
+        source_text = implementation_source_text(source_code, max_chars=45_000) + "\n" + source_text[:15_000]
     if not quiet:
         print(f"Asking the LLM ({provider}) for {len(targets)} field(s)"
-              + (f", with the code in {implementation}" if source_text else ", from the description only")
+              + (f", with the code in {source_code or implementation}" if source_text else ", from the description only")
               + " ...")
     proposals = platform_inference.propose(
         targets, platform.llm_context(block, software_name), source_text,

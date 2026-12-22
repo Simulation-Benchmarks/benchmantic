@@ -53,6 +53,37 @@ The first command writes `outputs/dumux/` and checks the description; the
 second writes the repository to `outputs/repositories/taylor-couette-flow/`.
 The example's reviewed LLM answers are stored with it, so this needs no LLM key.
 
+**An implementation in an existing benchmark repository** (one with a description under
+`benchmark/<version>/` and a `run_benchmark.py`, like
+[linear-elastic-plate-with-hole](https://github.com/Simulation-Benchmarks/linear-elastic-plate-with-hole))
+needs only its link -- no local copy, no other setting:
+
+```bash
+python3 workflow.py https://github.com/Simulation-Benchmarks/linear-elastic-plate-with-hole/tree/main/fenics --platform
+python3 review_table.py open outputs/fenics
+python3 prepare_repository.py outputs/fenics --branch \
+    --repository https://github.com/Simulation-Benchmarks/linear-elastic-plate-with-hole
+```
+
+benchmantic keeps a clone in `.benchmantic_repo_cache/`, writes the parameter files the
+way `run_benchmark.py` does, and reads the software's name, version and authors from
+`provenance/profiles/`, the container from the `Snakefile` and the MaRDI links from the
+description ([`metadata/catalog.py`](metadata/catalog.py)). What you set in a run config
+wins.
+
+benchmantic says at the start what it found, and at the end what to run next:
+
+| The input | Description | Metadata from the code |
+|---|---|---|
+| source code, no description | written from the code (a new benchmark) | yes |
+| a benchmark repository's folder with the simulation's code | kept as it is | yes |
+| a benchmark repository's folder with only the workflow (e.g. `rotating-cylinders/dumux`) | kept as it is | only with `source_code:` |
+
+`source_code:` (or `--source-code`) names the simulation's code, a folder or a link, when
+it is somewhere else: the LLM then reads it for the method, solver and settings.
+
+[`examples/plate-with-hole/`](examples/plate-with-hole/) has run configs for four codes.
+
 For your own benchmark, write a run config:
 
 ```yaml
@@ -270,7 +301,7 @@ order: the platform fields from the run; the benchmark fields the benchmark
 repository's **general metadata already has** -- kept as they are, so nothing
 there is proposed or looked up again (the checkout is found next to benchmantic
 by the repository's address, or give `repository: {path: ...}` in the run
-config); the LLM's proposals for what is still empty; the lookup (geometry
+config; else the clone benchmantic keeps of a linked repository is used); the LLM's proposals for what is still empty; the lookup (geometry
 picture, tags' terms) for what is still empty; then **the review opens in your
 browser** (Save, then close the page; `--no-review-page` to skip; never in CI).
 

@@ -82,6 +82,17 @@ class Plan:
 # reading
 
 
+def _local_repository(repository: str) -> Path:
+    """A local clone as given; a URL is cloned into the current folder first."""
+    from metadata import repo_source
+
+    url, ref, _ = repo_source.split_link(repository)
+    if not repo_source.is_remote_source(url):
+        return Path(repository)
+    folder = Path(url.rstrip("/").removesuffix(".git").rsplit("/", 1)[-1])
+    return folder if folder.exists() else repo_source.resolve_source(url, ref=ref, clone_dir=folder)
+
+
 def _json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -652,6 +663,10 @@ def prepare(output_dir: Path, repo: Path, *, version: str | None = None, out: Pa
         for ref in DESCRIPTION_REF.findall(txt):
             if ref != rel_bench and (repo / ref).is_file() and "/" in ref and _is_description(repo / ref):
                 current.add(ref)
+    if reference:
+        # the repository may have several descriptions of a version (minimal, full): only
+        # mistaken copies, which are removed above, are replaced
+        current &= {rel for rel, _ in plan.remove}
     if not current and not reference:
         plan.warnings.append("No file in the repository names a description under benchmark/ -- point your CI "
                              f"at {rel_bench} yourself.")
@@ -774,7 +789,9 @@ def _copy_geometry(general: dict, dataset_path: Path, repo: Path, version: str, 
         holder = holder if holder and not platform.is_placeholder(holder) else "The benchmark authors"
         old_sidecar = repo / (rel + ".license")
         if spdx and old_sidecar.is_file():
+            # REUSE-IgnoreStart
             m = re.search(r"SPDX-License-Identifier:\s*(\S+)", old_sidecar.read_text(encoding="utf-8"))
+            # REUSE-IgnoreEnd
             if m and m.group(1) != spdx:
                 plan.notes.append(f"REUSE: the old picture's license {m.group(1)} may be unused now -- if `reuse lint` "
                                   f"says so, remove LICENSES/{m.group(1)}.txt (git rm)")
@@ -1014,7 +1031,8 @@ def _compare_url(repo: Path, base: str, name: str) -> str | None:
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("output_dir", type=Path, help="benchmantic's output folder, e.g. outputs/dumux")
-    ap.add_argument("--repository", type=Path, required=True, help="A local clone of the benchmark repository.")
+    ap.add_argument("--repository", required=True, help="The benchmark repository: a local clone, or its URL "
+                    "(cloned into the current folder; a clone already there is used as it is).")
     ap.add_argument("--version", default=None, help="Only for a new benchmark version (a changed definition). "
                     "Default: the existing version with the same definition.")
     ap.add_argument("--output", type=Path, default=None, help="Default: <output_dir>/for-repository")
@@ -1030,6 +1048,7 @@ def main(argv: list[str] | None = None) -> None:
                          "for a benchmark field: ask (default; keeps the existing one without a terminal), keep "
                          "the existing one, or take the new one. Fields empty there are filled either way.")
     args = ap.parse_args(argv)
+    args.repository = _local_repository(args.repository)
     if args.on_conflict == "ask":
         on_conflict = ask_on_conflict if sys.stdin.isatty() else None
     else:

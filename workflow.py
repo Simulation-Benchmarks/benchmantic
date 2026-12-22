@@ -19,6 +19,8 @@ Takes every option of describe_benchmark.py, plus:
     --semantic-benchmark-src PATH   a semantic-benchmark clone to verify against
     --platform                      also add what the model validation platform shows
                                     to <name>_dataset.jsonld (platform_metadata.py)
+    --source-code PATH_OR_LINK      the simulation's code, if it is not in the implementation's folder:
+                                    the LLM reads it for the platform fields
     --no-platform-ai                with --platform: do not let the LLM propose the fields
     --no-platform-lookup            with --platform: do not look up the geometry picture and
                                     the tags' terms (TIB Terminology Service)
@@ -56,7 +58,19 @@ import describe_benchmark  # noqa: E402
 import verify_description  # noqa: E402
 import show_description  # noqa: E402
 import platform_metadata  # noqa: E402
+from metadata import catalog  # noqa: E402
 import review_table  # noqa: E402
+
+
+def next_step(output_dir: Path, existing: bool | None, repository: str | None, config_path: Path | None) -> str:
+    """What to run after the review: add to the benchmark's repository, or make one."""
+    if existing:
+        return ("This benchmark exists already. Add the metadata to its repository, on a new branch:\n"
+                f"  python3 prepare_repository.py {output_dir} --branch --repository {repository or '<its clone or URL>'}\n")
+    return ("This is a new benchmark. Make a repository for it (needs the config's repository: block):\n"
+            f"  python3 create_benchmark_repo.py --config {config_path or '<run config>'}\n"
+            "or, if it has one already:\n"
+            f"  python3 prepare_repository.py {output_dir} --branch --repository <its clone or URL>\n")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -75,6 +89,7 @@ def main(argv: list[str] | None = None) -> None:
     extra_ap.add_argument("--skip-check", action="store_true")
     extra_ap.add_argument("--platform", action="store_true")
     extra_ap.add_argument("--platform-previous", type=Path, default=None)
+    extra_ap.add_argument("--source-code", default=None)
     extra_ap.add_argument("--no-platform-ai", action="store_true")
     extra_ap.add_argument("--no-platform-lookup", action="store_true")
     extra_ap.add_argument("--no-review-page", action="store_true")
@@ -93,6 +108,10 @@ def main(argv: list[str] | None = None) -> None:
         # a rebuild after the review uses the reviewed answers: never clear them
         # (a run config may say clear-cache: true)
         build_args.clear_cache = False
+    config.check_required(build_args, ("module_dir",))
+    # what the benchmark's repository already says (inputs, version, authors, container)
+    source_code = catalog.source_code_folder(extra_args.source_code)
+    from_repository = catalog.complete(build_args, source_code)
     config.check_required(build_args, describe_benchmark.REQUIRED_FLAGS)
 
     # describe_benchmark rewrites the dataset file: keep its platform
@@ -100,6 +119,7 @@ def main(argv: list[str] | None = None) -> None:
     want_platform = extra_args.platform or extra_args.platform_previous
     previous_platform = None
     repository = None  # the benchmark repository's checkout, if found
+    checkout = None    # ... the user's own, not the clone benchmantic keeps
     platform_snapshots: dict[Path, dict] = {}
     if want_platform:
         if extra_args.platform_previous:
@@ -146,6 +166,7 @@ def main(argv: list[str] | None = None) -> None:
                   "the platform metadata is stored there, so it is skipped.")
         else:
             run_config = platform_metadata.load_run_config(config_path)
+            run_config["repository"] = {**from_repository, **(run_config.get("repository") or {})}
             run_config.setdefault("software", getattr(build_args, "software", None))
             run_config.setdefault("container", getattr(build_args, "container_image", None))
             if previous_platform is None:
@@ -158,7 +179,8 @@ def main(argv: list[str] | None = None) -> None:
                 implementation=implementation,
             )
             # 1. what the benchmark repository's general metadata already has is kept, not made again
-            repository = _benchmark_repository(run_config, dataset_path, implementation)
+            checkout = _benchmark_repository(run_config, dataset_path, implementation)
+            repository = checkout or catalog.kept_clone(implementation)
             if repository:
                 print(f"Benchmark repository: {repository}")
                 platform_metadata.seed_from_repository(dataset_path, repository)
@@ -169,7 +191,7 @@ def main(argv: list[str] | None = None) -> None:
             if not extra_args.no_platform_ai:
                 try:
                     platform_metadata.fill_with_ai(
-                        dataset_path, implementation=implementation,
+                        dataset_path, implementation=implementation, source_code=source_code,
                         provider=getattr(build_args, "provider", None), model=getattr(build_args, "model", None),
                         software_name=getattr(build_args, "software_name", None) or benchmark_path.parent.name,
                         verbose=getattr(build_args, "verbose", False),
@@ -181,7 +203,7 @@ def main(argv: list[str] | None = None) -> None:
             #    names and tags the lookup searches for; only what is still empty
             if not extra_args.no_platform_lookup:
                 platform_metadata.run_lookup(
-                    dataset_path, implementation=implementation, repository=repository,
+                    dataset_path, implementation=source_code or implementation, repository=repository,
                     user_picture=_user_picture(run_config, config_path),
                     draw=not extra_args.no_platform_ai,
                     provider=getattr(build_args, "provider", None), model=getattr(build_args, "model", None))
@@ -204,8 +226,8 @@ def main(argv: list[str] | None = None) -> None:
             print(f"\n=== review ===\nCheck the LLM's answers and what was looked up, and fill in what is missing:\n"
                   f"  in the browser:  python3 review_table.py open {output_dir}\n"
                   + (f"  in Excel:        open {xlsx}, then  python3 review_table.py apply {xlsx}\n" if xlsx else "")
-                  + f"Then, for an existing benchmark repository:\n"
-                  f"  python3 prepare_repository.py {output_dir} --repository {repository or '<its clone>'}\n")
+                  + next_step(output_dir, stats.get("existing_benchmark"),
+                              str(checkout) if checkout else from_repository.get("url"), config_path))
 
     exit_code = 0
     if not extra_args.skip_check:

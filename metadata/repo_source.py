@@ -67,6 +67,9 @@ DEFAULT_CLONE_ROOT = REPO_ROOT / ".benchmantic_repo_cache"
 #: created" before ever calling shutil.rmtree() on it.
 EPHEMERAL_CLONE_ROOT = Path(tempfile.gettempdir()) / "benchmantic_ephemeral_clones"
 
+#: Clones made or updated in this process: not fetched again.
+_UP_TO_DATE: set[Path] = set()
+
 #: Matches any "scheme://..." URL (https://github.com/..., git://..., ssh://...).
 _URL_SCHEME_PATTERN = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://")
 #: Matches an scp-like git remote, e.g. "git@github.com:org/repo.git".
@@ -213,9 +216,11 @@ def resolve_source(
                 f"Error: {dest} already exists but isn't a git checkout -- remove it, "
                 "pass --clone-dir to use a different location, or --fresh-clone to overwrite it."
             )
-        _update(dest, ref)
+        if dest not in _UP_TO_DATE and not os.environ.get("BENCHMANTIC_REVIEW_REBUILD"):
+            _update(dest, ref)
     else:
         _clone(module_dir, dest, ref)
+    _UP_TO_DATE.add(dest)
 
     return dest
 

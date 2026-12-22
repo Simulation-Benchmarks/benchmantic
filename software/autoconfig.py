@@ -258,7 +258,7 @@ def check(spec: dict[str, Any], root: Path, args: Any) -> list[str]:
     if run_type == "script" and (spec.get("inputs") or {}).get("format") != "python":
         problems.append("run.type script needs inputs.format python (the inputs are constants in the code)")
     metrics = spec.get("metrics") or {}
-    if metrics.get("from") not in (None, "json_keys", "variables"):
+    if metrics.get("from") not in (None, "json_keys", "variables", "names"):
         problems.append("metrics.from must be json_keys or variables")
     if metrics.get("values") and not isinstance(metrics["values"], dict):
         problems.append("metrics.values must map metric names to Python expressions")
