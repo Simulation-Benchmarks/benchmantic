@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 Simulation-Benchmarks
+#
+# SPDX-License-Identifier: MIT
+#
+# Linear-elastic plate with a hole, EdelweissFE: an implementation in an existing benchmark
+# repository. The link is enough; the parameters, version, authors and container are
+# read from the repository. `reference` fixes the benchmark version; without it the
+# newest one is taken. From the benchmantic folder:
+#
+#   python3 workflow.py --config examples/plate-with-hole/linearElasticPlateWithHole_edelweissFE.yml
+
+implementation: https://github.com/Simulation-Benchmarks/linear-elastic-plate-with-hole/tree/main/edelweissFE
+software: EdelweissFE
+reference: https://github.com/Simulation-Benchmarks/linear-elastic-plate-with-hole/blob/main/benchmark/1.1.0/full-configurations.json
+llm_provider: claude-code
+review_below_confidence: 0.99
+verbose: true
+clear-cache: true   # ask the AI again in every run; remove it to reuse the stored answers
+platform: true

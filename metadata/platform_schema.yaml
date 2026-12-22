@@ -103,7 +103,7 @@ layers:
     - {key: numerical_parameters, label: Numerical parameters,         type: table,  source: description, from: varying_parameters}
     - {key: configurations,      label: Configurations,                type: table,  source: description, from: configurations}
     - {key: configuration_notes, label: How the configurations are built, type: text, source: llm,
-       help: "How the configurations differ and are refined, one or two sentences. Example: Each level doubles the cells in both directions; the radial cells are graded towards both walls."}
+       help: "How the configurations differ and are refined, one or two sentences. Nothing about one software. Example: Each level doubles the cells in both directions; the radial cells are graded towards both walls."}
     - {key: metrics,             label: Comparison metrics,            type: table,  source: description, from: metrics,
        human_columns: [formula, ideal_value]}
     - {key: error_notes,         label: How the errors are measured,   type: text,   source: human,
@@ -136,6 +136,8 @@ layers:
        help: "The elements or discretization scheme. Example: Lagrange elements of degree 2"}
     - {key: cell_type,           label: Cell type,                     type: text,   source: llm,
        help: "The mesh cells. Example: quadrilaterals"}
+    - {key: configurations_run,  label: Configurations run,            type: text,   source: llm,
+       help: "The configurations its run script runs. Example: only triangles"}
     - {key: solver,              label: Solver,                        type: text,   source: llm,
        help: "The nonlinear and linear solvers. Example: Newton, direct linear solver (UMFPack)"}
     - {key: nonlinear_solver,    label: Nonlinear solver,              type: text,   source: llm,
@@ -149,7 +151,7 @@ layers:
     - {key: implementation_type, label: Implementation,                type: enum,   source: human, values: [core simulator, developer add-on, third-party add-on],
        help: "core simulator: the benchmark is part of the software itself. developer add-on: written by the software's developers, outside the core. third-party add-on: written by someone else."}
     - {key: dependencies,        label: Software dependencies,         type: list,   source: dataset, from: dependencies}
-    - {key: input_mapping,       label: Parameter mapping file,        type: file,   source: description, from: mapping_file}
+    - {key: input_mapping,       label: Parameter mapping file,        type: file,   source: description, from: mapping_file, ai: false}
     # who wrote this implementation and under which license: differs per software
     - {key: authors,             label: Authors of this implementation, type: list,   source: config,      from: repository.authors, fallback: dataset_authors, ai: false}
     - {key: license,             label: License of this implementation, type: text,   source: description, from: license, ai: false}

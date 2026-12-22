@@ -370,6 +370,49 @@ def _own_value(text: str, like: Any) -> Any:
     return text
 
 
+def run_provider(output_dir: Path) -> tuple[str | None, str | None]:
+    """The LLM (and model) the outputs were made with, from the run's record."""
+    record = output_dir / ".benchmantic_run.json"
+    if not record.is_file():
+        return None, None
+    data = _json(record)
+    argv = [str(a) for a in data.get("argv") or []]
+
+    def option(*names: str) -> str | None:
+        for i, a in enumerate(argv):
+            for n in names:
+                if a == n and i + 1 < len(argv):
+                    return argv[i + 1]
+                if a.startswith(n + "="):
+                    return a.split("=", 1)[1]
+        return None
+
+    config: dict = {}
+    if option("--config"):
+        path = Path(data.get("cwd") or ".") / option("--config")
+        if path.is_file():
+            import yaml
+            loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+            config = loaded if isinstance(loaded, dict) else {}
+    return (option("--provider", "--llm-provider") or config.get("llm_provider"),
+            option("--model", "--llm-model") or config.get("llm_model"))
+
+
+def meaning_comparer(provider: str | None, model: str | None) -> Any:
+    """compare({field: (existing, new)}) by meaning with this LLM; None if there is none to ask."""
+    from ai import inference, meaning
+    if not provider:
+        return None
+    provider = inference.provider_name(provider)
+    if inference.PROVIDER_CONFIG[provider]["api_key_env"] and not inference.api_key(provider):
+        return None
+
+    def compare(pairs: dict[str, tuple[Any, Any]]) -> dict[str, dict[str, Any]]:
+        print(f"Comparing {len(pairs)} general field(s) with the repository's by meaning ({provider}) ...")
+        return meaning.compare(pairs, provider=provider, model=model)
+    return compare
+
+
 def ask_on_conflict(key: str, existing: Any, new: Any) -> Any:
     """Ask in the terminal which value of a benchmark field to keep, or let
     the person write one. Returns "existing", "new" or ("own", value)."""
@@ -410,10 +453,11 @@ def gb_old_source(block: dict) -> str:
 
 
 def _update_general(existing: tuple[str, dict, dict], new_block: dict, files: dict[str, str], plan: "Plan",
-                    on_conflict: Any) -> tuple[str, dict, dict]:
+                    on_conflict: Any, by_meaning: Any = None) -> tuple[str, dict, dict]:
     """Keep the repository's general metadata. Add this software's file to
     implementationFiles, fill fields empty there, and for fields that differ
-    keep the existing value unless on_conflict(key, existing, new) says new."""
+    keep the existing value unless on_conflict(key, existing, new) says new.
+    With `by_meaning`, a field whose existing text already says it is no difference."""
     rel, doc, block = existing
     general = json.loads(json.dumps(block))
     gb = general.setdefault("benchmark", {})
@@ -481,8 +525,24 @@ def _update_general(existing: tuple[str, dict, dict], new_block: dict, files: di
         changed = True
     if fills:
         plan.notes.append("General metadata: filled from this run (empty before): " + ", ".join(fills))
+    verdicts: dict[str, dict] = {}
+    if by_meaning and conflicts:
+        try:
+            verdicts = by_meaning({k: (gb[k], nb[k]) for k in conflicts})
+        except (Exception, SystemExit) as exc:  # the files matter more than this check
+            plan.warnings.append(f"General metadata: compared as text only, the LLM could not be asked ({exc})")
+    same = [k for k in conflicts if (verdicts.get(k) or {}).get("same")]
+    if same:
+        plan.notes.append("General metadata: the existing text already says what this run proposed: " + ", ".join(same))
+    for key in conflicts:
+        if (verdicts.get(key) or {}).get("software_specific"):
+            plan.notes.append(f"About this software only, so not for benchmark.{key}: "
+                              f"\"{verdicts[key]['software_specific']}\" -- check that its own metadata says it")
+    conflicts = [k for k in conflicts if k not in same]
     kept = []
     for key in conflicts:
+        if on_conflict is ask_on_conflict and (verdicts.get(key) or {}).get("difference"):
+            print(f"\n{key}: {verdicts[key]['difference']}")
         choice = on_conflict(key, gb[key], nb[key]) if on_conflict else "existing"
         if choice == "new":
             gb[key] = nb[key]
@@ -503,8 +563,9 @@ def _update_general(existing: tuple[str, dict, dict], new_block: dict, files: di
         else:
             kept.append(key)
     if kept:
-        plan.warnings.append("General metadata: kept the existing value of " + ", ".join(f"benchmark.{k}" for k in kept)
-                             + " (this run proposed another; run again to choose the new one)")
+        why = lambda k: f" ({verdicts[k]['difference']})" if (verdicts.get(k) or {}).get("difference") else ""
+        plan.warnings.append("General metadata: kept the existing value of " + ", ".join(f"benchmark.{k}{why(k)}" for k in kept)
+                             + "; this run proposed another (--on-conflict ask to choose)")
     if (general.get("implementationFiles") or {}) != files:
         general["implementationFiles"] = dict(files)
         changed = True
@@ -526,7 +587,7 @@ def reuse_covers(repo: Path, rel: str) -> bool | None:
 
 
 def prepare(output_dir: Path, repo: Path, *, version: str | None = None, out: Path | None = None,
-            on_conflict: Any = None,
+            on_conflict: Any = None, by_meaning: Any = None,
             software: str | None = None) -> Plan:
     output_dir, repo = output_dir.resolve(), repo.resolve()
     if not (repo / ".git").exists() and not (repo / "benchmark").exists():
@@ -638,7 +699,7 @@ def prepare(output_dir: Path, repo: Path, *, version: str | None = None, out: Pa
                                        f"how {label}'s inputs follow from the benchmark's parameters"))
             if existing_general:
                 rel_dataset, ds_doc, general = _update_general(existing_general, new_block, files, plan,
-                                                               on_conflict)
+                                                               on_conflict, by_meaning)
             else:
                 general = {k: v for k, v in block.items() if k != "implementations"}
                 general["scope"] = "benchmark"
@@ -933,7 +994,7 @@ def _commit_message(plan: Plan) -> str:
 
 def prepare_on_branch(output_dir: Path, repo: Path, *, branch: str | None = None, base: str = "main",
                       version: str | None = None, push: bool = False,
-                      on_conflict: Any = None) -> tuple[Plan, str]:
+                      on_conflict: Any = None, by_meaning: Any = None) -> tuple[Plan, str]:
     """Make a new branch of the repository from `base`, write the changes
     there and commit them. The plan is worked out against `base`, so the
     branch holds exactly what this run of benchmantic needs."""
@@ -951,7 +1012,7 @@ def prepare_on_branch(output_dir: Path, repo: Path, *, branch: str | None = None
     previous = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
     _git(repo, "switch", "--quiet", "-c", name, start)
     try:
-        plan = prepare(output_dir, repo, version=version, on_conflict=on_conflict)
+        plan = prepare(output_dir, repo, version=version, on_conflict=on_conflict, by_meaning=by_meaning)
         import shutil
         for rel, _, _ in plan.files:
             target = repo / rel
@@ -1022,6 +1083,21 @@ def ci_on_branch(repo: Path, branch: str, base: str = "main") -> list[tuple[str,
     return out
 
 
+def pull_request_base(repo: Path, base: str, default: str = "main") -> str:
+    """The branch a pull request goes into: --base, or main when --base is only
+    on this computer (the branch of the software prepared before this one)."""
+    on_github = _git(repo, "ls-remote", "--heads", "origin", f"refs/heads/{base}", check=False)
+    return base if on_github else default
+
+
+def pull_request_text(repo: Path, into: str, name: str) -> tuple[str, str]:
+    """Title and text of the pull request, from every commit it brings (one per software)."""
+    start = f"origin/{into}" if _git(repo, "rev-parse", "--verify", "--quiet", f"origin/{into}", check=False) else into
+    commits = _git(repo, "rev-list", "--reverse", f"{start}..{name}").split()
+    bodies = [_git(repo, "log", "-1", "--format=%b", c).strip() for c in commits]
+    return _git(repo, "log", "-1", "--format=%s", name), "\n\n---\n\n".join(b for b in bodies if b)
+
+
 def _compare_url(repo: Path, base: str, name: str) -> str | None:
     url = _git(repo, "remote", "get-url", "origin", check=False)
     m = re.search(r"github\.com[:/](.+?)(?:\.git)?$", url or "")
@@ -1042,21 +1118,27 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--base", default="main", help="The branch to start from (default: main).")
     ap.add_argument("--push", action="store_true", help="With --branch: also push the new branch to origin.")
     ap.add_argument("--pr", action="store_true", help="With --branch: push and open a draft pull request into "
-                    "--base (needs the gh command), so the workflows that run on pull requests run.")
-    ap.add_argument("--on-conflict", choices=["ask", "existing", "new"], default="ask",
+                    "--base, or into main if --base is only on this computer (needs the gh command), so the workflows that run on pull requests run.")
+    ap.add_argument("--on-conflict", choices=["existing", "ask", "new"], default="existing",
                     help="When the repository already has general metadata and this run proposes a different value "
-                         "for a benchmark field: ask (default; keeps the existing one without a terminal), keep "
-                         "the existing one, or take the new one. Fields empty there are filled either way.")
+                         "for a benchmark field: keep the existing one (default: it describes the benchmark, not "
+                         "one software), ask, or take the new one. Fields empty there are filled either way.")
+    ap.add_argument("--compare", choices=["meaning", "text"], default="meaning",
+                    help="How the values are compared: by meaning, with the LLM of the run (default; as text if "
+                         "there is none), or only as text.")
+    ap.add_argument("--provider", default=None, help="The LLM for --compare meaning (default: the run's).")
     args = ap.parse_args(argv)
     args.repository = _local_repository(args.repository)
     if args.on_conflict == "ask":
         on_conflict = ask_on_conflict if sys.stdin.isatty() else None
     else:
         on_conflict = (lambda key, existing, new: args.on_conflict)
+    provider, model = (args.provider, None) if args.provider else run_provider(args.output_dir)
+    by_meaning = meaning_comparer(provider, model) if args.compare == "meaning" else None
     if args.branch is not None:
         plan, name = prepare_on_branch(args.output_dir, args.repository, branch=args.branch or None,
                                        base=args.base, version=args.version, push=args.push or args.pr,
-                                       on_conflict=on_conflict)
+                                       on_conflict=on_conflict, by_meaning=by_meaning)
         repo = args.repository.resolve()
         print(f"Made branch {name} in {repo} (from {args.base}) and committed:")
         for rel, kind, _ in plan.files:
@@ -1071,7 +1153,8 @@ def main(argv: list[str] | None = None) -> None:
             print(f"  {n}")
         for c in plan.checks:
             print(f"  ok: {c}")
-        ci = ci_on_branch(repo, name, args.base)
+        into = pull_request_base(repo, args.base)
+        ci = ci_on_branch(repo, name, into)
         if ci:
             print(f"\nHow the CI runs for {name}:")
             for wf, how in ci:
@@ -1080,13 +1163,15 @@ def main(argv: list[str] | None = None) -> None:
         pr_url = None
         if args.pr:
             import subprocess
-            r = subprocess.run(["gh", "pr", "create", "--draft", "--base", args.base, "--head", name,
-                                "--title", _git(repo, "log", "-1", "--format=%s"),
-                                "--body", _git(repo, "log", "-1", "--format=%b")],
-                               cwd=repo, capture_output=True, text=True)
+            title, text = pull_request_text(repo, into, name)
+            try:
+                r = subprocess.run(["gh", "pr", "create", "--draft", "--base", into, "--head", name,
+                                    "--title", title, "--body", text], cwd=repo, capture_output=True, text=True)
+            except FileNotFoundError:
+                r = subprocess.CompletedProcess([], 1, "", "the gh command is not installed")
             pr_url = r.stdout.strip() if r.returncode == 0 else None
             if pr_url:
-                print(f"Pushed and opened a draft pull request: {pr_url}")
+                print(f"Pushed and opened a draft pull request into {into}: {pr_url}")
             else:
                 print(f"Pushed, but could not open the pull request ({(r.stderr or 'gh failed').strip()}).")
         elif args.push:
@@ -1094,13 +1179,13 @@ def main(argv: list[str] | None = None) -> None:
         else:
             print(f"Then push:   git -C {repo} push -u origin {name}")
         if not pr_url and any("pull request" in how for _, how in ci):
-            url = _compare_url(repo, args.base, name)
+            url = _compare_url(repo, into, name)
             print("Open a (draft) pull request so the pull-request workflows run"
                   + (f": {url}" if url else "."))
         print(f"Back to your branch:  git -C {repo} switch -")
         return
     plan = prepare(args.output_dir, args.repository, version=args.version, out=args.output,
-                   on_conflict=on_conflict)
+                   on_conflict=on_conflict, by_meaning=by_meaning)
     print(f"Wrote {len(plan.files)} file(s) to {plan.out}; see {plan.out / 'COPY.md'}")
     for rel, kind, _ in plan.files:
         print(f"  {kind:8} {rel}")

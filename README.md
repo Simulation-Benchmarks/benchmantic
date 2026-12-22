@@ -139,12 +139,15 @@ python3 prepare_repository.py outputs/dumux --repository ../rotating-cylinders -
 # (--branch NAME to name it, --base to start elsewhere, --push to push it too,
 #  default name benchmantic/<software>-<date>-<time>;
 #  --pr to push and open a draft pull request, so the workflows that only run
-#  for main run on it; it also lists how each workflow runs for the branch)
+#  for main run on it; it also lists how each workflow runs for the branch.
+#  Several software in one pull request: --base <the previous branch> for each
+#  further one, --pr only for the last)
 
 # If the repository already has general metadata (benchmark/<version>/<name>_metadata.jsonld),
-# only this software's part is added; general fields empty there are filled, and for
-# fields with a different value you are asked which to keep, or write your own (--on-conflict existing|new
-# to decide for all; without a terminal the existing value is kept).
+# only this software's part is added and general fields empty there are filled. What is
+# there stays: --on-conflict ask asks for each field with a different value, or takes your own; new takes
+# this run's. The LLM of the run compares the values by meaning, so the same in other words is no
+# difference; you see what really differs (--compare text: no LLM).
 
 # or only the files, each at its path in the repository, and COPY.md:
 python3 prepare_repository.py outputs/dumux --repository ../rotating-cylinders

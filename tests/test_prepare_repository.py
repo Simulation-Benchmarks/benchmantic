@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -417,3 +418,24 @@ def test_the_repository_s_general_metadata_is_kept_not_made_again(tmp_path, outp
     assert found == named.resolve()
     assert platform_metadata.find_repository("https://github.com/Other/rotating-cylinders",
                                              near=[tmp_path / "benchmantic"]) is None
+
+
+def test_one_pull_request_for_several_software(tmp_path):
+    """The last software's branch starts from the one before, which is only
+    local: the pull request goes into main and tells of every commit."""
+    origin, repo = tmp_path / "origin.git", tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True, capture_output=True)
+    _git(repo, "config", "user.email", "t@example.org")
+    _git(repo, "config", "user.name", "T")
+    _git(repo, "switch", "-q", "-C", "main")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "start")
+    _git(repo, "push", "-q", "origin", "main")
+    for software in ("fenics", "kratos"):
+        _git(repo, "switch", "-q", "-c", software)
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "Platform metadata", "-m", f"- {software} metadata")
+    assert prepare_repository.pull_request_base(repo, "fenics") == "main"
+    assert prepare_repository.pull_request_base(repo, "main") == "main"
+    title, text = prepare_repository.pull_request_text(repo, "main", "kratos")
+    assert title == "Platform metadata"
+    assert text.index("- fenics metadata") < text.index("- kratos metadata")

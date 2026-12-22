@@ -54,7 +54,8 @@ cases meet several of them.
    Do not confirm answers for them. Say which ones you are unsure of.
 6. **Bring it into the repository**: `python3 prepare_repository.py outputs/<software>
    --repository <clone or URL> --branch <name>`; for each further software add `--base
-   <the previous branch>`. Read the diff, above all of `.github/workflows/`.
+   <the previous branch>`, and `--pr` for the last, if the person wants the pull
+   request opened. Read the diff, above all of `.github/workflows/`.
 7. **Prove it with one real run** on the coarsest configurations: the run's RO-Crate
    must be valid and hold the files under `metadata/`.
 8. **Write down what was new**: see "Adding a problem".
@@ -132,6 +133,10 @@ if that fails too, it is not a metadata problem; report it separately.
   does not know `metadata-files`. -> Use a version that does, in `requirements.txt`
   and in every environment file the run script runs in (`conda run -n <env>` does
   not see packages installed elsewhere).
+- *A second software proposes other values for the benchmark's fields.* -> The values in
+  the repository stay; they are compared by meaning, so read only the differences listed.
+  What is true for one software goes into its own fields (`configurations_run`,
+  `settings`), never into the benchmark's.
 - *The push or pull request is refused.* -> Check write access before starting;
   otherwise hand over a patch. A pull request from a fork cannot upload to RoHub: it
   has no access to the secrets.
