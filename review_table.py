@@ -99,6 +99,10 @@ def _check(confidence: Any, threshold: float, reviewed: bool = False) -> str:
     return f"⚠ {c:.0%}" if c < threshold else f"{c:.0%}"
 
 
+PICTURE_SUFFIXES = {".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg",
+                    ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+
+
 def _found_check(found: dict[str, Any]) -> str:
     """The Check cell of a looked-up value: where it is from, to confirm."""
     where = found.get("source", "lookup")
@@ -352,6 +356,14 @@ def _layer_rows(layer: dict[str, Any], specs: list[dict], threshold: float) -> l
                                          _what_to_write(s), text(value), check]}
         if s.get("values"):
             row["choices"] = {"Value": list(s["values"])}
+        if s["key"] == "geometry_figure" and isinstance(value, str) and not platform.is_placeholder(value) \
+                and Path(value).suffix.lower() in PICTURE_SUFFIXES:
+            row["picture"] = Path(value).name  # shown in the browser review, from the output folder
+            credit = layer.get("geometry_image_credit")
+            if credit and not platform.is_placeholder(credit):
+                row["picture_credit"] = " · ".join(str(x) for x in (
+                    credit, layer.get("geometry_image_author"), layer.get("geometry_image_license"))
+                    if x and not platform.is_placeholder(x))
         rows.append(row)
     return rows
 

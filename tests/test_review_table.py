@@ -227,3 +227,37 @@ def test_a_config_field_filled_by_the_llm_is_reviewed_in_the_table(run):
             r["Value"] = "3.9"
     review_table.apply_tables(out, tables)
     assert platform.read_block(json.loads(ds.read_text()))["implementations"]["dumux"]["software_version"] == "3.9"
+
+
+def test_the_review_shows_the_geometry_picture(run):
+    import review_server
+    from http.server import ThreadingHTTPServer
+
+    out, _ = run
+    dataset = next(out.glob("*_dataset.jsonld"))
+    doc = json.loads(dataset.read_text())
+    block = platform.read_block(doc)
+    block["benchmark"].update(geometry_figure="rc_geometry.svg", geometry_image_credit="Drawn by benchmantic",
+                              geometry_image_license="MIT")
+    platform.embed(doc, block)
+    dataset.write_text(json.dumps(doc))
+    (out / "rc_geometry.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+    (out / "secret.txt").write_text("not a picture")
+
+    rows = [r for s in review_table.build_review(out)["sections"] for r in s.get("rows", []) if r.get("picture")]
+    assert [(r["picture"], r["picture_credit"]) for r in rows] == [("rc_geometry.svg", "Drawn by benchmantic · MIT")]
+
+    ref: dict = {}
+    server = ThreadingHTTPServer(("127.0.0.1", 0), review_server.make_handler(out, "secret", ref))
+    ref["server"] = server
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        answer = urllib.request.urlopen(base + "/picture?name=rc_geometry.svg&t=secret")
+        assert answer.headers["Content-Type"] == "image/svg+xml" and answer.read().startswith(b"<svg")
+        assert "default-src 'none'" in answer.headers["Content-Security-Policy"]
+        for bad in ("secret.txt", "../../etc/passwd", "rc_geometry.svg&t=wrong"):
+            with pytest.raises(urllib.error.HTTPError):
+                urllib.request.urlopen(base + "/picture?name=" + bad + ("" if "&t=" in bad else "&t=secret"))
+    finally:
+        server.shutdown()

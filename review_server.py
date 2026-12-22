@@ -95,8 +95,22 @@ def make_handler(output_dir: Path, token: str, server_ref: dict):
                 self._send(xlsx.read_bytes(),
                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                            extra={"Content-Disposition": 'attachment; filename="review.xlsx"'})
+            elif path == "/picture":
+                self._picture(parse_qs(urlparse(self.path).query).get("name", [""])[0])
             else:
                 self.send_error(HTTPStatus.NOT_FOUND)
+
+        def _picture(self, name: str) -> None:
+            """The geometry picture in the output folder (by its bare name, pictures only)."""
+            name = Path(name).name
+            kind = review_table.PICTURE_SUFFIXES.get(Path(name).suffix.lower())
+            file = Path(output_dir) / name
+            if not kind or not name or not file.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            self._send(file.read_bytes(), kind, extra={
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:"})
 
         def do_POST(self):  # noqa: N802
             path = urlparse(self.path).path

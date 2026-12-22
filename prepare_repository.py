@@ -414,7 +414,11 @@ def _update_general(existing: tuple[str, dict, dict], new_block: dict, files: di
     from metadata import lookup
     old_rank, new_rank = lookup.picture_rank(gb), lookup.picture_rank(nb)
     group = [k for k in GEOMETRY_GROUP if k in nb or k in gb]
-    if new_rank < old_rank and nb.get("geometry_figure"):
+    redrawn = (new_rank == old_rank < float("inf") and gb.get("geometry_image_source") == "drawing"
+               and nb.get("geometry_image_source") == "drawing" and nb.get("geometry_figure")
+               and nb.get("geometry_drawing") != gb.get("geometry_drawing")
+               and "geometry_drawing" not in (gb.get("_reviewed") or []))
+    if (new_rank < old_rank or redrawn) and nb.get("geometry_figure"):
         caption_looked_up = "geometry_caption" in (nb.get("_lookup") or {})
         for key in group + (["geometry_caption"] if caption_looked_up else []):
             if key in nb:
@@ -427,13 +431,21 @@ def _update_general(existing: tuple[str, dict, dict], new_block: dict, files: di
             if key in (gb.get("_reviewed") or []) and key not in (nb.get("_reviewed") or []):
                 gb["_reviewed"].remove(key)
         changed = True
-        if old_rank < float("inf"):
+        if redrawn:
+            plan.notes.append("General metadata: geometry drawing updated -- this run drew it anew from the metadata")
+        elif old_rank < float("inf"):
             plan.notes.append("General metadata: geometry picture replaced -- this run's comes from the "
                               f"{lookup.SOURCE_NAMES.get(str(nb.get('geometry_image_source')), 'lookup')}, "
                               f"which ranks above the {lookup.SOURCE_NAMES.get(str(gb_old_source(block)), 'earlier source')}")
         else:
             plan.notes.append("General metadata: geometry picture added")
         skip = set(group) | ({"geometry_caption"} if caption_looked_up else set())
+    elif lookup.picture_rejected(gb) and new_rank == float("inf"):
+        lookup.clear_picture(gb)  # e.g. a 3D Wikipedia picture for a 2D problem, and nothing better
+        changed = True
+        plan.notes.append(f"General metadata: geometry picture removed -- {lookup.picture_rejected(nb) or 'not fit for this benchmark'}; "
+                          "remove its file and .license from benchmark/<version>/ (git rm)")
+        skip = set(group)
     else:
         skip = set(group) if old_rank < float("inf") else set()
         if skip and new_rank > old_rank and nb.get("geometry_figure") and new_rank < float("inf"):

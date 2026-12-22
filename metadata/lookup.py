@@ -399,6 +399,37 @@ def rank_of(source: str | None, *, checked: bool = True, two_d: bool = False) ->
     return 6
 
 
+def picture_rejected(bench: dict[str, Any]) -> str:
+    """Why a picture an earlier run looked up is not one to keep ('' if it is):
+    benchmantic's own copy taken for the repository's, or a Wikipedia picture
+    that is not 2D for a 2D problem."""
+    from metadata.geometry import OWN_COPY
+
+    found = (bench.get("_lookup") or {}).get("geometry_figure")
+    if not found or not _filled(bench.get("geometry_figure")):
+        return ""
+    source = _text(bench.get("geometry_image_source"))
+    if source in ("repository", "code") and OWN_COPY.search(str(found.get("file") or "")):
+        return "an earlier run took benchmantic's own copy for the repository's picture"
+    if source == "wikimedia" and is_2d(bench):
+        about = f"{found.get('file') or ''} {_text(bench.get('geometry_image_credit'))}"
+        if not _SHOWS_2D.search(about) or _SHOWS_3D.search(about):
+            return "a Wikipedia picture that is not 2D, for a 2D problem"
+    return ""
+
+
+def clear_picture(bench: dict[str, Any]) -> list[str]:
+    """Empty the geometry picture's fields (and a caption the lookup wrote)."""
+    keys = ["geometry_figure", *GEOMETRY_FIELDS] + (
+        ["geometry_caption"] if "geometry_caption" in (bench.get("_lookup") or {}) else [])
+    for key in keys:
+        bench[key] = platform.placeholder(_spec(key))
+        (bench.get("_lookup") or {}).pop(key, None)
+        if key in (bench.get("_reviewed") or []):
+            bench["_reviewed"].remove(key)
+    return keys
+
+
 def picture_rank(bench: dict[str, Any]) -> float:
     """The rank of the picture the benchmark has now; infinity without one.
     A picture a person named (geometry_figure not from the lookup) is 0."""
@@ -407,6 +438,8 @@ def picture_rank(bench: dict[str, Any]) -> float:
     found = (bench.get("_lookup") or {}).get("geometry_figure")
     if not found:
         return 0
+    if picture_rejected(bench):
+        return math.inf
     return rank_of(_text(bench.get("geometry_image_source")) or None,
                    checked=found.get("checked") != "no length checked", two_d=is_2d(bench))
 
@@ -437,6 +470,9 @@ def lookup_geometry(bench: dict[str, Any], *, out_dir: Path | None = None, stem:
     if not forced and current == 0:
         log("  geometry: a picture of your own is named in geometry_figure; nothing looked up")
         return written
+    rejected = picture_rejected(bench)
+    if rejected:
+        log(f"  geometry: the picture it has is dropped -- {rejected}")
     better_than = math.inf if refresh else current  # a candidate must rank below this
     if current < math.inf and not refresh:
         log(f"  geometry: the benchmark has a picture from the {SOURCE_NAMES.get(_text(bench.get('geometry_image_source')), 'lookup')}; "
@@ -453,8 +489,14 @@ def lookup_geometry(bench: dict[str, Any], *, out_dir: Path | None = None, stem:
         if not pick:
             log(f"  Wikimedia Commons: no file {image!r} the platform may use")
             return written
+    redraw = _text(bench.get("geometry_image_source")) == "drawing" and current < math.inf and not refresh
+
+    def beaten(rank: float, source: str) -> bool:
+        # a drawing is drawn again over the earlier drawing: its description may have changed
+        return rank >= better_than and not (redraw and source == "drawing" and rank == better_than)
+
     for source in ([] if forced else sources):
-        if rank_of(source, two_d=two_d) >= better_than:
+        if beaten(rank_of(source, two_d=two_d), source):
             continue  # cannot be better than what the benchmark has
         try:
             if source == "repository":
@@ -497,7 +539,7 @@ def lookup_geometry(bench: dict[str, Any], *, out_dir: Path | None = None, stem:
             continue
         for cand in cands:
             rank = rank_of(cand["source"], checked=bool(cand.get("checked", True)), two_d=two_d)
-            if rank >= better_than:
+            if beaten(rank, cand["source"]):
                 continue
             try:
                 cand["bytes"], cand["suffix"] = geo.picture_bytes(cand, fetch_bytes=fetch_bytes)
@@ -518,6 +560,10 @@ def lookup_geometry(bench: dict[str, Any], *, out_dir: Path | None = None, stem:
         pick = fallback
         log("  drawing: used, though its sizes are not checked against the metadata")
     if not pick:
+        if rejected:
+            written += clear_picture(bench)
+            log("  geometry: no other picture found; the geometry stays empty (a placeholder on the platform)")
+            return list(dict.fromkeys(written))
         log("  geometry: nothing better found; the picture stays as it is" if current < math.inf
             else "  geometry: no picture found; geometry_figure stays empty")
         return written
@@ -655,7 +701,12 @@ def drawing_candidates(bench: dict[str, Any], *, repository: Path | None, implem
             spec, svg = drawing.draw(spec, context=context_text(bench, docs) + "\n" + code, values=values)
         except drawing.DrawingError as exc:
             log(f"  drawing: the description in geometry_drawing does not fit the metadata ({exc})")
-            return [], written
+            if drawer is None or "geometry_drawing" in (bench.get("_reviewed") or []):
+                return [], written  # yours: fix it in the review
+            log("  drawing: asking the LLM for a new one")
+            spec = None
+    if spec is not None:
+        pass
     elif drawer is None:
         log("  drawing: no LLM to describe the geometry (run with the LLM, or write geometry_drawing)")
         return [], written
@@ -737,7 +788,9 @@ def benchmark_tags(bench: dict[str, Any]) -> list[tuple[str, str]]:
         values = value if isinstance(value, list) else [value]
         for v in values:
             if _filled(v):
-                out.append((kind, _text(v)))
+                tag = _text(v).strip(" \"'“”‘’„")
+                if tag:
+                    out.append((kind, tag))
     return out
 
 

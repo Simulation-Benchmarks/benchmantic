@@ -54,6 +54,9 @@ td.fixed{background:var(--fixed);color:var(--ink)}
 td.fixed.key{font-weight:600;white-space:nowrap}
 td.help{color:var(--muted);font-size:13px;min-width:240px;max-width:420px}
 td.wide{min-width:260px}
+figure.pic{margin:8px 0 2px;max-width:420px}
+figure.pic img{display:block;max-width:100%;max-height:300px;object-fit:contain;background:#fff;border:1px solid var(--line, #d6dbe3);border-radius:6px;padding:6px}
+figure.pic figcaption{font-size:12px;color:var(--muted);margin-top:4px}
 td.check{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:13px;color:var(--muted)}
 td.check.warn{background:var(--warn-bg);color:var(--warn);font-weight:600}
 td.check.need{background:var(--need-bg);color:var(--need);font-weight:600}
@@ -148,6 +151,19 @@ function checkClass(v) {
   return '';
 }
 
+function pictureEl(row) {
+  // the geometry picture the file name points at, as it will be shown on the platform
+  const src = '/picture?name=' + encodeURIComponent(row.picture) + '&t=' + encodeURIComponent(token) + '&v=' + Date.now();
+  const fig = el('figure', {class: 'pic'});
+  const a = el('a', {href: src, target: '_blank', rel: 'noopener', title: 'Open the picture in full size'});
+  const img = el('img', {src, alt: 'Geometry picture: ' + row.picture});
+  img.addEventListener('error', () => { fig.replaceChildren(el('figcaption', {text: 'The picture is not in the output folder.'})); });
+  a.append(img);
+  fig.append(a);
+  if (row.picture_credit) fig.append(el('figcaption', {text: row.picture_credit}));
+  return fig;
+}
+
 function rowEl(sec, row, added) {
   const tr = el('tr');
   if (added) tr.classList.add('added');
@@ -169,6 +185,7 @@ function rowEl(sec, row, added) {
       td.append(editor(v, (row.choices || {})[col.name], td));
     }
     td.dataset.col = col.name;
+    if (row.picture && col.name === 'Value') td.append(pictureEl(row));
     tr.append(td);
   });
   if (sec.add_rows) {

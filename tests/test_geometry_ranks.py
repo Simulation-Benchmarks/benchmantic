@@ -154,3 +154,19 @@ def test_the_repository_keeps_or_takes_the_picture_by_rank(tmp_path):
     _, _, general = prepare_repository._update_general(("benchmark/1.0.0/rc_metadata.jsonld", doc, new),
                                                        old, {}, plan, on_conflict=lambda *a: pytest.fail("asked"))
     assert general["benchmark"]["geometry_image_source"] == "code"
+
+
+def test_benchmantic_s_own_copy_is_not_a_repository_picture(tmp_path):
+    repo = tmp_path / "rotating-cylinders"
+    (repo / "benchmark" / "1.0.0").mkdir(parents=True)
+    (repo / ".git").mkdir()
+    (repo / "benchmark" / "1.0.0" / "rotating_cylinders_geometry.svg").write_bytes(SVG)  # the Wikipedia copy
+    assert geometry.repository_candidates(repo) == []
+    # an earlier run that took it for the repository's own: looked up again, replaced by the drawing
+    bench = T._bench(geometry_figure="rotating_cylinders_geometry.svg", geometry_image_source="repository",
+                     _lookup={"geometry_figure": {"source": "benchmark repository",
+                                                  "file": "benchmark/1.0.0/rotating_cylinders_geometry.svg"}})
+    assert lookup.picture_rank(bench) == float("inf")
+    lookup.lookup_geometry(bench, out_dir=tmp_path, stem="rc", repository=repo, sources=("repository", "drawing"),
+                           drawer=D._plate_drawer, fetch=_no_web, log=lambda m: None)
+    assert bench["geometry_image_source"] == "drawing"

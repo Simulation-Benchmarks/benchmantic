@@ -113,6 +113,9 @@ _SKIP_FOLDERS = {".git", "node_modules", "outputs", "output", "results", "result
                  ".ipynb_checkpoints", "dist", "site-packages"}
 _SETUP_NAME = re.compile(r"geometr|set-?up|sketch|schemat|domain|configuration|problem|cylinders?|annulus", re.I)
 MAX_DOC_FILES = 300
+#: The copy of the chosen picture that prepare_repository keeps next to the general
+#: metadata: never a picture of the repository's own, whatever it shows.
+OWN_COPY = re.compile(r"(^|/)benchmark/[^/]+/[^/]*_geometry\.(svg|png|jpe?g|gif|webp)$", re.I)
 
 
 def _walk(root: Path, suffixes: tuple[str, ...], limit: int) -> list[Path]:
@@ -183,6 +186,8 @@ def repository_candidates(root: Path | None, *, repo_url: str | None = None, lic
             return
         if _SKIP_FOLDERS & set(Path(rel).parts) or path.stat().st_size > MAX_BYTES:
             return
+        if OWN_COPY.search(rel):
+            return  # benchmantic's own copy of the picture (prepare_repository): not the authors' own
         if RESULT_WORDS.search(f"{path.stem} {alt}") and not DIAGRAM_WORDS.search(f"{path.stem} {alt}"):
             return  # a result plot, by its own name or caption
         text = f"{rel} {alt} {context}"
